@@ -8,7 +8,7 @@ Item {
     property var manifest: null
     readonly property string controller: decodeURIComponent(Qt.resolvedUrl("plugin-service").toString().replace(/^file:\/\//, ""))
     property string mode: "suspended"
-    property string iconStyle: "nosferatu"
+    property string iconStyle: "banner"
     property string activeState: "unknown"
     property string error: ""
     property bool initialized: false
@@ -34,7 +34,7 @@ Item {
             const state = JSON.parse(line);
             if (!["watching", "gaming", "suspended"].includes(state.mode)) throw new Error("Invalid mode");
             mode = state.mode;
-            iconStyle = typeof state.iconStyle === "string" ? state.iconStyle : "nosferatu";
+            iconStyle = typeof state.iconStyle === "string" ? state.iconStyle : "banner";
             activeState = state.activeState;
             if (!initialized) {
                 initialized = true;

@@ -40,7 +40,7 @@ class Policy:
     background_workers: list
     detect_electron: bool = True
     worker_exceptions: bool = False
-    icon_style: str = 'nosferatu'
+    icon_style: str = 'banner'
 
     @property
     def needs_media(self):

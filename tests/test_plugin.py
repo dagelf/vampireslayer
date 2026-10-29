@@ -23,19 +23,19 @@ class PluginTests(unittest.TestCase):
         from test_background_suspend import app
         with tempfile.TemporaryDirectory() as directory, \
              mock.patch.dict(os.environ, {'XDG_CONFIG_HOME': directory}):
-            self.assertEqual(service.icon_style(), 'nosferatu')
+            self.assertEqual(service.icon_style(), 'banner')
             path = service.user_config()
             path.parent.mkdir(parents=True)
             path.write_text('ignore = []\n')  # Existing configs need no migration.
-            self.assertEqual(service.icon_style(), 'nosferatu')
-            self.assertEqual(app.load_policy(path).icon_style, 'nosferatu')
+            self.assertEqual(service.icon_style(), 'banner')
+            self.assertEqual(app.load_policy(path).icon_style, 'banner')
             for style in service.ICON_STYLES:
                 path.write_text(f'icon_style = "{style}"\n')
                 self.assertEqual(service.icon_style(), style)
                 self.assertEqual(app.load_policy(path).icon_style, style)
             for invalid in ('icon_style = "typo"', 'icon_style = []', 'icon_style = "unfinished'):
                 path.write_text(invalid)
-                self.assertEqual(service.icon_style(), 'nosferatu')
+                self.assertEqual(service.icon_style(), 'banner')
             path.write_text('icon_style = "fanged-skull"\n')
             self.assertEqual(service.icon_style(), 'fanged-skull')
 

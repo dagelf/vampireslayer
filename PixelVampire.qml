@@ -1,15 +1,15 @@
 import QtQuick
 import Quickshell.Io
 
-// Selected 16-pixel glyphs from the review gallery, monochrome by default.
+// Banner symbols and alternative 16-pixel glyphs, monochrome by default.
 Canvas {
     id: root
     property string mode: "watching"
-    property string iconStyle: "nosferatu"
+    property string iconStyle: "banner"
     property bool colorful: false
     property color foreground: "white"
     readonly property var sprites: JSON.parse(spriteFile.text() || "{}")
-    readonly property var poses: sprites[iconStyle] || sprites.nosferatu || {}
+    readonly property var poses: sprites[iconStyle] || sprites.banner || {}
     implicitWidth: 24
     implicitHeight: 24
     antialiasing: false

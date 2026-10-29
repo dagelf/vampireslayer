@@ -24,11 +24,11 @@ def icon_style():
         path = ROOT / 'background-suspend.toml'
     try:
         with path.open('rb') as stream:
-            value = tomllib.load(stream).get('icon_style', 'nosferatu')
-        return value if isinstance(value, str) and value in ICON_STYLES else 'nosferatu'
+            value = tomllib.load(stream).get('icon_style', 'banner')
+        return value if isinstance(value, str) and value in ICON_STYLES else 'banner'
     except (OSError, ValueError):
         # A partially saved policy must not interrupt reporting actual unit state.
-        return 'nosferatu'
+        return 'banner'
 
 
 def unit_quote(value):

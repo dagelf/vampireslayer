@@ -49,7 +49,7 @@ ShellRoot {
    if (!service.initialized || service.busy) return;
    if (root.step === 0) {
     root.check(service.mode === "watching","initial mode");
-    root.check(defaultIcon.iconStyle === "nosferatu" && !defaultIcon.colorful,"default icon is monochrome Nosferatu");
+    root.check(defaultIcon.iconStyle === "banner" && !defaultIcon.colorful,"default icon uses monochrome banner symbols");
     root.check(defaultIcon.poses.watching.length === 16,"default sprites loaded");
     root.check(icon().iconStyle === "crescent-bat" && icon().poses.watching.length === 16,"configured icon reaches widget");
     service.cycle(); root.step=1;

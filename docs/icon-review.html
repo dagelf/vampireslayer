@@ -62,7 +62,7 @@
   <h1>Choose your night watch.</h1>
   <p class="intro">20 alternatives, drawn on a 16 × 16 pixel grid. Monochrome first. Compare Watching, Gaming and Suspended, then select a design to try it in the sample bar.</p>
   <div class="reference">
-    <div><div class="eyebrow">Original reference</div><strong>The original caped vampire</strong><p>The earlier icon, before this study. Monochrome remains the default.</p></div>
+    <div><div class="eyebrow">Current default</div><strong>The banner’s monitor, gamepad and moon</strong><p>The promotional graphic’s symbols. Monochrome remains the default.</p></div>
     <div class="states" id="reference"></div>
   </div>
   <div class="toolbar">
@@ -71,7 +71,7 @@
     <label><input id="color" type="checkbox">Color preview</label>
     <label><input id="grid-lines" type="checkbox">Pixel grid</label>
   </div>
-  <div class="section-label"><span>20 candidates · 02 is the default</span><span>WATCHING · GAMING · SUSPENDED</span></div>
+  <div class="section-label"><span>20 alternatives · banner symbols are the default</span><span>WATCHING · GAMING · SUSPENDED</span></div>
   <div class="grid" id="gallery"></div>
   <details>
     <summary>Commands for the current icon</summary>
@@ -89,13 +89,8 @@
 const modes = ['watching','gaming','suspended'];
 const titles = {watching:'Watching',gaming:'Gaming',suspended:'Suspended'};
 const palette = {H:'#b8a4e6',F:'#f3e5cf',C:'#cb4861',S:'#f3c66d'};
-const original = ['................','.....HHHHHH.....','....HH.HH.HH....','....HFFFFFFH....','....FF.FF.FF....','....FFFFFFFF....','.....F.FF.F.....','..C...FFFF...C..','..CC...FF...CC..','...CC.CCCC.CC...','...CCCCCCCCCC...','..CCCCCCCCCCCC..','.CCCCCCCCCCCCCC.','...CCC.CC.CCC...','.....CC..CC.....','................'];
-function shipping(mode) {
-  const a=[...original];
-  if(mode==='suspended') { a[4]='....F..FF..F....'; a[9]='.....CCCCCC.....'; a[10]='.....CCCCCC.....'; a[11]='....CCCCCCCC....'; a[12]='....CCCCCCCC....'; }
-  if(mode==='gaming') { a[2]='....HHHHHHHH....'; a[4]='....F.FFFF.F....'; a[8]='..CC...FF...CC.S'; a[9]='...CC.CCCC.CC.SS'; a[10]='...CCCCCCCCCC.S.'; a[11]='..CCCCCCCCCCSSS.'; }
-  return a.map(r=>r.split(''));
-}
+const banner = {"watching": ["................", "................", ".SSSSSSSSSSSSSS.", ".SSSSSSSSSSSSSS.", ".SS..........SS.", ".SS..........SS.", ".SS..........SS.", ".SS..........SS.", ".SS..........SS.", ".SS..........SS.", ".SSSSSSSSSSSSSS.", ".SSSSSSSSSSSSSS.", "......SSSS......", "....SSSSSSSS....", "................", "................"], "gaming": ["................", "................", "................", "...CCCC..CCCC...", "..CCCCCCCCCCCC..", "..CC.CCCCCC.CC..", ".CC...CCCC.C.CC.", ".CCC.CCCCCC.CCC.", ".CCCCCCCCCCCCCC.", ".CCCCCCCCCCCCCC.", "CCCCCC....CCCCCC", "CCCCC......CCCCC", ".CCC........CCC.", "................", "................", "................"], "suspended": ["................", "......HHHH......", "....HHHH........", "...HHHH.........", "..HHHH..........", "..HHHH..........", ".HHHH...........", ".HHHH...........", ".HHHH...........", ".HHHHH..........", "..HHHHH......HH.", "..HHHHHH....HH..", "...HHHHHHHHHH...", "....HHHHHHHH....", "......HHHH......", "................"]};
+function shipping(mode) { return banner[mode].map(row=>row.split('')); }
 // Pixel primitives: integer coordinates, with transparency carved out explicitly.
 function canvas() {
   const a=Array.from({length:16},()=>Array(16).fill('.'));

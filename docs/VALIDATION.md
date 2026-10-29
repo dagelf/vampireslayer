@@ -36,7 +36,7 @@ Battery savings are workload-dependent and were not benchmarked. Optional foregr
 
 ## Icon selection and archive packaging (2026-10-28)
 
-Nosferatu is the monochrome default. TOML icon selection was checked for existing configs without the key, all six supported styles, invalid or partially written values, and recovery after a valid save. The QML smoke test verifies the default sprite data, the service-to-widget setting, and changes on a subsequent mode transition. All 18 shipped poses match the chosen gallery pixels exactly; the real QML renderer was also visually checked at 16 and 64 pixels.
+The banner’s monitor, gamepad and crescent moon are the monochrome defaults. TOML icon selection was checked for existing configs without the key, all seven supported styles, invalid or partially written values, and recovery after a valid save. The QML smoke test verifies the default sprite data, the service-to-widget setting, and changes on a subsequent mode transition. The 18 alternative poses match the chosen gallery pixels exactly; the three banner symbols adapt the promotional art to the tray grid; the real QML renderer was also visually checked at 16 and 64 pixels.
 
 `.gitattributes` excludes tests, development Markdown, the review gallery and repository housekeeping files from Git archives. Runtime scripts, QML, `icons.json`, defaults, README, license and README images remain available. README links to development material point to GitHub so they also work from an exported package. Normal Git clones retain the full source tree.
 
