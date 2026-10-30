@@ -22,6 +22,8 @@ import sys
 import time
 import tomllib
 
+from app_freezer import app_scope, freeze_family, thaw_scopes
+
 SERVICE = 'background-suspend.service'
 XSOCKETS = Path('/tmp/.X11-unix')
 CONFIG = Path(__file__).resolve().with_suffix('.toml')
@@ -183,6 +185,26 @@ def app_families(processes, policy, display=None):
         root = root_for(pid)
         if root is not None:
             families.setdefault(root, []).append(processes[pid])
+    # Dedicated launch scopes are stronger membership evidence than PPID:
+    # Firefox's crashhelper deliberately reparents to PID 1. Fold all owned
+    # scope members into one family so ignore/media/worker policy covers them.
+    scoped = {}
+    for root in families:
+        scope = app_scope(root)
+        if scope is not None:
+            scoped.setdefault(scope, []).append(root)
+    if scoped:
+        members_by_scope = {scope: [] for scope in scoped}
+        for pid, proc in processes.items():
+            scope = app_scope(pid)
+            if scope in members_by_scope:
+                members_by_scope[scope].append(proc)
+        for scope, group_roots in scoped.items():
+            root = min(group_roots, key=lambda pid: (processes[pid].started, pid))
+            members = {p.pid: p for p in members_by_scope[scope]}
+            for other in group_roots:
+                members.update((p.pid, p) for p in families.pop(other))
+            families[root] = list(members.values())
     return [(processes[root], members, candidates[root]) for root, members in families.items()]
 
 
@@ -227,6 +249,17 @@ def app_signal(name, display=None, playing=None, policy=None, worker_watch=None)
                 if matches(policy.background_workers, proc.worker_names):
                     worker_watch(proc)
         sig = signal.SIGCONT if name == 'SIGCONT' or reason else signal.SIGSTOP
+        try:
+            root_fd = pin(root)
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+        try:
+            managed = freeze_family(root.pid, [p.pid for p in members], sig == signal.SIGSTOP)
+        finally:
+            os.close(root_fd)
+        if managed and sig == signal.SIGSTOP:
+            continue
+        # Thaw also clears any signal stop left by an older watcher.
         # Stop the root first to limit new children during the transition.
         for proc in sorted(members, key=lambda p: p.pid != root.pid):
             try:
@@ -726,6 +759,7 @@ def main():
     policy.suspend_media.extend(args.suspend_media)
     policy.worker_exceptions |= args.worker_exceptions
     if args.action == 'resume':
+        thaw_scopes()
         app_signal('SIGCONT', policy=policy)
         return 0
     if args.action == 'list':

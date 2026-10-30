@@ -327,6 +327,33 @@ systemctl --user restart background-suspend.service
 
 For a foreground watcher, run `./background-suspend run` from your desktop terminal.
 
+### Launch browsers in dedicated freeze scopes
+
+Prefix a browser shortcut with `vampireslayer-launch` to keep the new instance
+and its helpers in a dedicated systemd user scope:
+
+```sh
+~/vampireslayer/vampireslayer-launch firefox -P
+~/vampireslayer/vampireslayer-launch chromium
+```
+
+On Omarchy the launcher is at
+`~/.config/omarchy/plugins/dagelf.vampireslayer/vampireslayer-launch`.
+Use its absolute path in desktop-file `Exec=` lines, keeping the existing browser
+arguments and `%u`/`%U` placeholders. Hyprland bindings can use the same prefix.
+Each launch gets a unique scope name, so separate profiles can run concurrently.
+
+The watcher uses the cgroup freezer for these scopes, including helpers that
+have reparented away from the browser. Media, ignore and worker exemptions still
+apply. Other apps retain the signal backend. Shared desktop session scopes are
+never frozen, and a failed scope freeze never falls back to per-process SIGSTOP.
+The earlier `firefox-browser.scope` launch recipe is also recognized.
+
+Close and reopen an existing browser to move it into the new launch setup.
+Opening another window in an already-running instance retains its original scope.
+Use `background-suspend resume` to thaw managed scopes, including orphaned helpers.
+This requires systemd's user manager with cgroup v2.
+
 ### Upgrading from firefox-idle
 
 This repository grew out of the Firefox-only X11/VNC watcher in

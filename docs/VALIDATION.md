@@ -1,5 +1,27 @@
 # Validation
 
+## Dedicated browser scopes (2026-10-30)
+
+`tests/live_firefox_freeze.py` launches a disposable Firefox profile on Xvfb through
+`vampireslayer-launch`. Eleven cycles through `background-suspend` and eleven
+through the updated host `firefox-idle` passed: the page's JavaScript heartbeat
+stopped while frozen, resumed after thaw, and the browser answered a window-manager
+ping after every cycle. Each run includes a ten-second freeze and verifies that a
+Playing PID exempts the browser. The earlier direct-systemctl baseline also passed
+eleven cycles. The tests use software rendering and do not establish the cause of
+the original personal-profile hang.
+
+Integration tests exposed Firefox's reparented `crashhelper` and races with newly
+forked and exited startup helpers. Family detection now includes owned members of
+dedicated scopes; the freezer checks new members' ancestry and tolerates exited
+snapshot members. Unit tests cover shared-session refusal, unrelated scope members,
+split families, nested cgroups, ignored reparented helpers, failed-freeze recovery,
+and no SIGSTOP fallback for managed scopes.
+
+Run the live test explicitly with `/usr/bin/python3 tests/live_firefox_freeze.py`.
+To test the host compatibility watcher, append
+`--legacy-script ~/utils/scripts/firefox-idle`. Personal browser profiles are not used.
+
 Tested 2026-10-27 against the running Omarchy/Hyprland desktop exposed by WayVNC on localhost:5900, plus isolated automated fixtures.
 
 ## Live Omarchy session

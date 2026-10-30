@@ -18,6 +18,7 @@ import unittest
 from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parent.parent / 'background-suspend'
+sys.path.insert(0, str(SCRIPT.parent))
 loader = importlib.machinery.SourceFileLoader('background_suspend', str(SCRIPT))
 spec = importlib.util.spec_from_loader(loader.name, loader)
 app = importlib.util.module_from_spec(spec)

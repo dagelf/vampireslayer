@@ -1,0 +1,10 @@
+#!/bin/sh
+# Keep a newly launched app and its children in a dedicated, freezable scope.
+set -eu
+if [ "$#" -eq 0 ]; then
+    echo "Usage: vampireslayer-launch COMMAND [ARG ...]" >&2
+    exit 2
+fi
+read -r launch_id < /proc/sys/kernel/random/uuid
+exec systemd-run --user --scope --collect --quiet \
+    --unit="app-vampireslayer-$launch_id" -- "$@"
