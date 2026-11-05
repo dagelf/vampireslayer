@@ -342,6 +342,9 @@ On Omarchy the launcher is at
 Use its absolute path in desktop-file `Exec=` lines, keeping the existing browser
 arguments and `%u`/`%U` placeholders. Hyprland bindings can use the same prefix.
 Each launch gets a unique scope name, so separate profiles can run concurrently.
+If the user manager cannot create a scope, the launcher reports the problem and
+opens the app directly. That instance uses the existing signal backend. An app
+that started inside a scope and then failed is never launched a second time.
 
 The watcher uses the cgroup freezer for these scopes, including helpers that
 have reparented away from the browser. Media, ignore and worker exemptions still

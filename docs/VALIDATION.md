@@ -1,5 +1,18 @@
 # Validation
 
+## Failed scope creation (2026-11-05)
+
+The host user manager refused new scopes with permission errors, including a
+scope containing only `/usr/bin/true`. `~/ff` consequently exited without opening
+Firefox. The launcher now records whether execution reached the app: failure
+before that point reports a direct-launch fallback; an app's own exit status is
+preserved without retrying it. Three launcher tests cover scope failure, app
+failure, successful execution, literal arguments and temporary-file cleanup.
+
+The watcher and its cleanup had also failed during a broader permission outage.
+Thirty-six stopped helpers remained after two old browser parents had exited.
+Sending SIGCONT to those verified orphan helpers let all of them exit naturally.
+
 ## Dedicated browser scopes (2026-10-30)
 
 `tests/live_firefox_freeze.py` launches a disposable Firefox profile on Xvfb through

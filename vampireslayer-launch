@@ -6,5 +6,24 @@ if [ "$#" -eq 0 ]; then
     exit 2
 fi
 read -r launch_id < /proc/sys/kernel/random/uuid
-exec systemd-run --user --scope --collect --quiet \
-    --unit="app-vampireslayer-$launch_id" -- "$@"
+launch_dir=$(mktemp -d "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/vampireslayer-launch.XXXXXXXX")
+trap 'rm -f "$launch_dir/started"; rmdir "$launch_dir"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# A marker written inside the scope distinguishes setup failure from an app
+# that ran and returned an error. Never launch a second copy of a failed app.
+result=0
+systemd-run --user --scope --collect --quiet --expand-environment=no \
+    --unit="app-vampireslayer-$launch_id" -- /bin/sh -c \
+    ': > "$1"; shift; exec "$@"' sh "$launch_dir/started" "$@" || result=$?
+if [ -f "$launch_dir/started" ]; then
+    exit "$result"
+fi
+
+echo "Vampire Slayer: could not create an app scope; launching directly (cgroup freezing unavailable)." >&2
+rm -f "$launch_dir/started"
+rmdir "$launch_dir"
+trap - EXIT HUP INT TERM
+exec "$@"
