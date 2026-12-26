@@ -19,6 +19,23 @@ loader.exec_module(service)
 
 
 class PluginTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.enterContext(mock.patch.dict(os.environ, {'XDG_STATE_HOME': directory.name}))
+
+    def test_mode_survives_restart_without_auto_gaming(self):
+        self.assertTrue(service.automatic())
+        service.remember('suspended')
+        self.assertFalse(service.automatic())
+        self.assertEqual(service.mode_file().stat().st_mode & 0o777, 0o600)
+        service.remember('gaming')
+        self.assertTrue(service.automatic())
+        self.assertEqual(service.mode_file().read_text(), 'watching')
+        service.mode_file().write_text('malformed')
+        self.assertFalse(service.automatic())
+
+
     def test_icon_config_defaults_choices_and_recovery(self):
         from test_background_suspend import app
         with tempfile.TemporaryDirectory() as directory, \
@@ -54,7 +71,9 @@ class PluginTests(unittest.TestCase):
         self.assertIn('--collect', command)
         self.assertIn('--setenv=DISPLAY', command)
         self.assertFalse(any('SECRET' in part for part in command))
-        self.assertEqual(command[-5:], ['/usr/bin/python3', str(path / 'background-suspend'), 'run', '--minutes', '15'])
+        self.assertEqual(command[-4:], ['/usr/bin/python3', str(path / 'background-suspend'), 'run', '--omarchy'])
+        self.assertIn('--property=Restart=on-failure', command)
+        self.assertIn('--property=StartLimitBurst=4', command)
         cleanup = next(p for p in command if p.startswith('--property=ExecStopPost='))
         self.assertIn('space%name$$literal', cleanup)
         self.assertTrue(cleanup.endswith(' resume'))
@@ -87,10 +106,10 @@ class PluginTests(unittest.TestCase):
             user = Path(directory) / 'user.toml'
             user.write_text('')
             for options, expected in (([], user), (['--config', str(app.CONFIG)], app.CONFIG)):
-                with mock.patch.object(sys, 'argv', ['background-suspend', 'resume', *options]), \
+                with mock.patch.object(sys, 'argv', ['background-suspend', 'list', '--suspend-media', *options]), \
                      mock.patch.object(app, 'USER_CONFIG', user), \
                      mock.patch.object(app, 'load_policy', wraps=app.load_policy) as load, \
-                     mock.patch.object(app, 'app_signal'):
+                     mock.patch.object(app, 'process_snapshot', return_value={}):
                     self.assertEqual(app.main(), 0)
                     load.assert_called_once_with(expected)
 

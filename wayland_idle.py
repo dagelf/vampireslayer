@@ -95,8 +95,8 @@ class WaylandIdle:
         self.seats[name] = False
         seat = self.bind(name, self.seat_type, 1)
         self.listen(seat, [([C.c_uint32], lambda capabilities: None)])
-        # Version 2 ignores compositor idle inhibitors; app media policy stays local.
-        notification = self.request(self.manager, 2 if self.version >= 2 else 1,
+        # Opcode 1 observes compositor inhibitors on both protocol versions.
+        notification = self.request(self.manager, 1,
                                     self.notification_type, self.version,
                                     None, C.c_uint32(self.milliseconds), C.c_void_p(seat))
         self.listen(notification, [([], lambda: self.seat_state(name, True)),

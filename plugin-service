@@ -6,11 +6,13 @@ import json
 from pathlib import Path
 import subprocess
 import tomllib
+import tempfile
 
 ROOT = Path(__file__).resolve().parent
 UNIT = 'vampireslayer.service'
 ENVIRONMENT = ('DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS',
-               'XDG_CURRENT_DESKTOP', 'XDG_SESSION_TYPE', 'XAUTHORITY', 'XDG_CONFIG_HOME')
+               'XDG_CURRENT_DESKTOP', 'XDG_SESSION_TYPE', 'XAUTHORITY', 'XDG_CONFIG_HOME',
+               'HYPRLAND_INSTANCE_SIGNATURE', 'OMARCHY_PATH', 'PATH')
 ICON_STYLES = json.loads((ROOT / 'icons.json').read_text())
 
 
@@ -18,17 +20,47 @@ def user_config():
     return Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home() / '.config'))) / 'vampireslayer/background-suspend.toml'
 
 
-def icon_style():
+def settings():
     path = user_config()
     if not path.exists():
         path = ROOT / 'background-suspend.toml'
     try:
         with path.open('rb') as stream:
-            value = tomllib.load(stream).get('icon_style', 'banner')
-        return value if isinstance(value, str) and value in ICON_STYLES else 'banner'
+            data = tomllib.load(stream)
     except (OSError, ValueError):
-        # A partially saved policy must not interrupt reporting actual unit state.
-        return 'banner'
+        data = {}
+    style = data.get('icon_style')
+    minutes = data.get('idle_minutes', 15)
+    return dict(iconStyle=style if isinstance(style, str) and style in ICON_STYLES else 'banner',
+                idleMinutes=minutes if type(minutes) is int and 1 <= minutes <= 71582 else 15,
+                gamingConfigured=bool(data.get('gaming')))
+
+
+def icon_style():
+    return settings()['iconStyle']
+
+
+def mode_file():
+    base = os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state'
+    return Path(base) / 'vampireslayer/mode'
+
+
+def automatic():
+    try:
+        return mode_file().read_text().strip() == 'watching'
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def remember(mode):
+    path = mode_file()
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    # A new login may return to Watching, never automatically enter Gaming.
+    with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as file:
+        file.write('suspended' if mode == 'suspended' else 'watching')
+    os.replace(file.name, path)
 
 
 def unit_quote(value):
@@ -41,11 +73,13 @@ def service_command(root=ROOT, env=os.environ, mode="watching"):
     backend = str(root / 'background-suspend')
     return ['systemd-run', '--user', '--unit=' + UNIT, '--collect',
             '--description=Vampire Slayer: background browser and app idle suspend',
-            '--property=Type=exec', '--property=TimeoutStopSec=10',
+            '--property=Type=exec', '--property=TimeoutStopSec=30',
+            '--property=Restart=on-failure', '--property=RestartSec=5',
+            '--property=StartLimitIntervalSec=60', '--property=StartLimitBurst=4',
             '--property=ExecStopPost=/usr/bin/python3 ' + unit_quote(backend) + ' resume',
             '--expand-environment=no',
             *['--setenv=' + key for key in ENVIRONMENT if env.get(key)],
-            '/usr/bin/python3', backend, 'gaming-run' if mode == 'gaming' else 'run', '--minutes', '15']
+            '/usr/bin/python3', backend, 'gaming-run' if mode == 'gaming' else 'run', '--omarchy']
 
 
 def edit_config():
@@ -91,7 +125,9 @@ def observe():
             if error.get_dbus_name() not in (name + '.NoSuchUnit', 'org.freedesktop.DBus.Error.UnknownObject'):
                 raise
             state = {'mode': 'suspended', 'activeState': 'inactive'}
-        state['iconStyle'] = icon_style()
+        state.update(settings(), automatic=automatic())
+        if state['activeState'] == 'failed' or (state['activeState'] == 'inactive' and state['automatic']):
+            state['mode'] = 'failed'
         if state != last:
             print(json.dumps(state), flush=True)
             last = state
@@ -141,6 +177,7 @@ def main():
                                  'firefox-idle.service', 'background-suspend.service'])
         if legacy.returncode == 0:
             raise RuntimeError('A standalone idle watcher is active; stop it before enabling Vampire Slayer')
+    remember(mode)
     # Complete resume cleanup before entering either active mode.
     stopped = subprocess.run(['systemctl', '--user', 'stop', UNIT], capture_output=True, text=True)
     if stopped.returncode:

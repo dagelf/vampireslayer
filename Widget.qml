@@ -7,8 +7,15 @@ BarWidget {
     property var shell: null
     readonly property var service: shell ? shell.serviceFor(moduleName) : (bar && bar.shell ? bar.shell.serviceFor(moduleName) : null)
     readonly property string mode: service ? service.mode : "suspended"
-    readonly property string label: !service || !service.initialized ? "Status unavailable" : mode === "gaming" ? "Gaming mode" : mode === "watching" ? "Slayer watching" : "Slayer suspended"
-    readonly property string operation: !service || !service.initialized ? "Check the shell log; re-enable to reconnect." : mode === "gaming" ? "Selected background apps stay paused while you play." : mode === "watching" ? "Pause eligible apps after 15 minutes idle; resume on input." : "Automatic suspension is off; apps are resumed."
+    readonly property string label: !service || !service.initialized ? "Status unavailable"
+        : mode === "failed" ? "Slayer failed" : service.busy ? "Changing mode"
+        : mode === "gaming" ? "Gaming mode" : mode === "watching" ? "Slayer watching" : "Slayer suspended"
+    readonly property string operation: !service || !service.initialized ? "Waiting for the service."
+        : mode === "failed" ? "Check the user journal. Click to retry Watching."
+        : mode === "gaming" ? (service.gamingConfigured ? "Only selected windowless apps can pause."
+            : "No apps selected. Set gaming in the TOML.")
+        : mode === "watching" ? "Pause eligible apps after " + service.idleMinutes + " min idle when Omarchy allows."
+        : "Automatic suspension is off."
     implicitWidth: button.implicitWidth
     implicitHeight: barSize
 
@@ -49,7 +56,15 @@ BarWidget {
                 mouse.accepted = true;
             }
         }
+        Text {
+            anchors.centerIn: parent
+            visible: root.mode === "failed" || !root.service || !root.service.initialized
+            text: "!"
+            font.bold: true
+            color: root.bar ? root.bar.foreground : "white"
+        }
         PixelVampire {
+            visible: root.mode !== "failed" && !!root.service && root.service.initialized
             anchors.centerIn: parent
             width: Math.max(16, Math.floor((root.barSize - 8) / 16) * 16)
             height: width

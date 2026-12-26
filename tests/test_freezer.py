@@ -96,13 +96,12 @@ class FreezerTests(unittest.TestCase):
             self.assertTrue(freezer.freeze_family(10, [10, 11, 999], True))
             self.assertEqual(run.call_args.args[0][2], 'freeze')
 
-    def test_recovery_thaws_only_named_launch_scopes(self):
-        listing = f'{self.unit} loaded active running\nsession-14.scope loaded active running\n'
-        with mock.patch.object(freezer.subprocess, 'run', side_effect=[
-                subprocess.CompletedProcess([], 0, stdout=listing),
-                subprocess.CompletedProcess([], 0)]) as run:
-            freezer.thaw_scopes()
-            self.assertEqual(run.call_args.args[0], ['systemctl', '--user', 'thaw', self.unit])
+    def test_refused_or_unreadable_claim_never_thaws_foreign_scope(self):
+        with mock.patch.object(freezer.subprocess, 'run') as run:
+            self.assertTrue(freezer.freeze_family(10, [10, 11], True, lambda _: False))
+            with self.assertRaises(RuntimeError):
+                freezer.freeze_family(10, [10, 11], True, mock.Mock(side_effect=PermissionError()))
+            run.assert_not_called()
 
     def test_managed_scope_never_receives_sigstop(self):
         root = app.Process(10, 1, 1, ('firefox',), '/bin/firefox', ':test')

@@ -26,7 +26,7 @@ while watching media. Detected audio/video keeps playing by default, and allowed
 apps on your ignore list continue running.
 
 Click the vampire to cycle Slayer watching, Gaming mode, and Slayer suspended.
-Gaming immediately suspends eligible background app families; double-click opens
+Gaming pauses selected windowless apps. Double-click opens
 your TOML in the default editor. Monochrome pixel glyphs by default, optional color,
 and documented Hyprland hotkeys through Omarchy IPC. Brought to you by dagelf.
 
@@ -39,7 +39,7 @@ Also see the graphic equalizer and audio pause/cycle hotkeys linked in the READM
 - Namespaced IPC exposes cycle, gaming, watching, suspended, edit and status.
 - Editor uses omarchy-launch-editor; user config is created exclusively, never overwritten.
 - Starts a transient systemd user unit; disables cleanly and uses ExecStopPost to resume apps.
-- Requires systemd, Python 3.11+, python-dbus, python-gobject; xorg-xinput/coreutils only for X11/VNC.
+- Requires systemd, Python 3.11+, python-dbus, python-gobject, iproute2 and Omarchy idle status with app inhibitors. Standalone X11/VNC uses xorg-xinput, coreutils and xorg-xprop for Gaming.
 - Uses the compositor's libwayland-client on Wayland; no privileged input-device access.
 - MIT license; original generated preview.png and hand-authored monochrome pixel glyphs.
 - Does not overwrite user configuration, install packages, or run sudo.

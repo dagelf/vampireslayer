@@ -25,8 +25,15 @@ Media exemptions follow actual MPRIS `Playing` status.
 An **Omarchy plugin for Hyprland**, with automatic Wayland and X11/VNC support.
 Keep detected music and video playing, choose an ignore list for apps that must
 stay awake, or suspend even with media. Optional background-worker exceptions
-let you preserve builds and other jobs; they are off by default. No polling loop,
-no browser extension, and no second Quickshell instance.
+let you preserve builds and other jobs. They are off by default. No browser
+extension or second Quickshell instance is required.
+
+**Upgrading to 1.3.0?** Stop the old watcher and resume its apps **before**
+replacing its files. Older versions did not record stops. The new recovery
+command can only release stops recorded by this version. Existing personal
+TOML files are preserved. Add `gaming` to select any Gaming targets.
+See the [review](https://github.com/dagelf/vampireslayer/blob/master/docs/OMARCHY-REVIEW.md)
+and [verification report](https://github.com/dagelf/vampireslayer/blob/master/docs/VALIDATION.md).
 
 ## One vampire, three modes
 
@@ -36,17 +43,28 @@ Hover for the current state, what it does, and the next action.
 
 | Mode | What happens |
 | --- | --- |
-| **Slayer watching** | Automatically suspend eligible app families after 15 minutes without input on their desktop; resume when you return. |
-| **Gaming mode** | **Suspend all eligible background app families immediately**, without waiting for idle. Keep them paused while you use the keyboard and mouse to play. |
+| **Slayer watching** | Pause eligible families when idle and permitted by Omarchy. The default is 15 minutes. Input resumes them. |
+| **Gaming mode** | Pause only explicitly selected windowless apps on this desktop. The initial list is empty. |
 | **Slayer suspended** | Resume the apps and turn automatic suspension off. The vampire stays in the bar, ready to wake up. |
 
-Gaming follows your browser/Electron suspend list and Electron detection across
-your displays. Ignore rules always win; playing-media exemptions and optional
-worker exceptions keep the apps you choose running. Set `suspend_media = ["*"]` in your
-TOML if you also want media apps paused. Gaming evaluates apps when entered and when media changes.
+Gaming checks the `gaming` list **in addition to** normal eligibility.
+It protects known browsers and web-app hosts even with a wildcard. A mapped
+window on any workspace protects its entire family. On Hyprland this requires
+`hyprctl` and the session's instance signature. Standalone X11 Gaming requires
+`xprop` and a window manager exposing client PIDs. If window ownership cannot
+be verified, Gaming releases its stops and reports an error. Other Wayland
+compositors can still use Watching.
+
+The plugin checks Omarchy idle permission and window ownership during
+configured Gaming at two-second intervals and on media changes. A windowless
+app can still handle background requests. Only select apps you can leave
+unresponsive while playing. Do not select a custom browser or password agent.
 
 Leaving Gaming resumes apps before entering the next mode. Returning to Watching
-starts a fresh idle interval. The icon follows the service’s actual state.
+starts a fresh idle interval. Suspended survives a new login.
+The preference is stored in `$XDG_STATE_HOME/vampireslayer/mode` (normally
+`~/.local/state/vampireslayer/mode`). Gaming never starts automatically at login.
+An exclamation mark indicates failed or unavailable service status. Hover for details.
 Click again after editing your policy to re-enter an active mode and apply it.
 
 **Double-click or right-click the vampire to edit your TOML.** A double-click opens
@@ -132,7 +150,9 @@ Vampire Slayer is the plugin name; `background-suspend` remains the standalone C
 
 Requires Omarchy Quattro's plugin system, systemd user services, Python 3.11+,
 `python-dbus`, and `python-gobject` on Arch. Hyprland already provides the Wayland
-client library. X11/VNC watching additionally uses `xorg-xinput` and `coreutils`.
+client library. Use an Omarchy release whose `omarchy-shell omarchy.idle status`
+reports `enabled`, `stayAwake` and `appInhibitors`. Install `iproute2` for the
+`ss` socket lookup used by Chrome and Electron. X11/VNC watching additionally uses `xorg-xinput` and `coreutils`.
 Install the dependencies with your package manager.
 
 ```sh
@@ -143,7 +163,7 @@ omarchy plugin enable dagelf.vampireslayer
 Omarchy loads the bar widget and `Service.qml` inside its existing shell. It starts the backend with
 `systemd-run --user` as **vampireslayer.service**, including an `ExecStopPost` resume
 command. Systemd handles shutdown, resumes apps, and collects the unit when stopped.
-The plugin passes only desktop-session environment variables to its unit. A small
+The plugin forwards selected desktop variables, including the shell command path. A small
 D-Bus observer reports unit changes to the icon without polling or a status timer.
 
 The existing standalone `background-suspend.service` remains available for people
@@ -162,7 +182,9 @@ omarchy plugin remove dagelf.vampireslayer
 Disabling stops the unit and resumes apps. Run the commands above in order to
 finish cleanup before removing the checkout. The systemd-managed watcher keeps
 reacting to activity independently of the shell. `ExecStopPost` resumes apps when
-the backend exits.
+the backend exits. Systemd retries failures after five seconds, limited
+to four starts per minute. If recovery fails, check the journal and retry
+`./background-suspend resume` after correcting the cause.
 
 The service entry is kept across ordinary QML hot reloads. After updating QML code,
 run `omarchy-restart-shell` so cached components are replaced. For policy changes,
@@ -183,6 +205,14 @@ Edit `~/.config/vampireslayer/background-suspend.toml`, then reselect an active 
 exists; an explicit `--config` selects a different file. Uninstalling the plugin
 preserves your policy.
 
+For example, to change the timeout and select two Gaming targets, edit
+these top-level settings in the existing file.
+
+```toml
+idle_minutes = 20
+gaming = ["slack", "discord*"]
+```
+
 ## Related Linux desktop tools
 
 - [Graphic equalizer / PipeWire web EQ](https://github.com/dagelf/eq): a ten-band
@@ -201,8 +231,9 @@ PipeWire, audio pause, audio cycle, media hotkeys.
 
 ## Suspension behavior
 
-Suspend browser and Electron process families after 15 minutes without real input
-on their X11/VNC display or Wayland session. Activity resumes that session’s apps.
+Watching defaults to 15 minutes of inactivity. Activity resumes that session's apps.
+The Omarchy plugin monitors its own Wayland session and the corresponding XWayland
+display. Standalone Watching can also monitor independent X11/VNC displays.
 Each desktop has its own idle state; all apps on an active desktop stay awake. XTEST-generated input is ignored on
 X11; on Wayland, the compositor decides which activity resets its idle counter.
 
@@ -227,10 +258,21 @@ The exported `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, and `DISPLAY` identify the cu
 Wayland session and its XWayland server. Launch independent X11/VNC sessions with
 `WAYLAND_DISPLAY` unset so they do not inherit the host session's identity.
 
-Version 2 of the Wayland protocol supplies input-only idle notifications, allowing
-our per-app media policy to work independently of compositor idle inhibitors.
-Version 1 follows compositor idle inhibitors. Apps resume when the idle connection
-ends; restart the watcher after restoring the session.
+Both versions of ext-idle-notify respect compositor inhibitors. The plugin
+also checks Omarchy’s Stay Awake and app inhibitors at startup, before pausing,
+and every two seconds during compositor idle. Inhibiting releases existing
+stops. When the inhibitor clears, an already-idle desktop may pause again.
+Unavailable or unsupported IPC prevents suspension and triggers recovery.
+The threshold is independent of the screen lock. Standalone `run` uses the
+compositor alone unless you pass `--omarchy`.
+
+Chrome, Chromium and Electron sometimes erase their original display variables.
+For a matching app without them, the backend checks live Unix socket pairs
+using `ss -xHn` and the process's file descriptors. Unknown or conflicting
+displays are skipped. Membership in a shared systemd slice alone never qualifies
+an app. Use `./background-suspend list` to check for `via socket` or
+`keep: unknown display`. This preview evaluates app eligibility independently
+of the current idle state and Gaming window checks.
 
 ## Defaults and exceptions
 
@@ -239,15 +281,17 @@ editing your user policy. Patterns are case-insensitive shell globs, not regular
 
 | Setting | Default and meaning |
 | --- | --- |
+| `idle_minutes` | 15 by default. Accepts whole minutes from 1 to 71582. |
+| `gaming` | Empty by default. Only matching eligible roots may pause in Gaming. |
 | `suspend` | Firefox, Chromium, Chrome, Opera, Brave, other browser variants, common Electron apps and editors, Electron and NW.js runtimes. Matches executable basenames. |
 | `detect_electron` | `true`: also recognize renamed executables with adjacent `resources/app.asar` or `resources/electron.asar`. |
-| `ignore` | `[]`: never suspend matching app families. A matching executable anywhere in the family exempts the whole family. Takes precedence over other options. |
+| `ignore` | Defaults to `["1password*", "bitwarden*"]`. A match anywhere protects the family. Both patterns remain protected even with older personal configs. |
 | `suspend_media` | `[]`: keep every app with detected playing media awake. List app-root executable patterns to suspend them even with media; `["*"]` disables media exemptions entirely. |
 | `worker_exceptions` | `false`: opt in to preserving apps with matching background workers. |
 | `background_workers` | Configurable process/argument-token patterns for Node, builds, language servers, explicit worker scripts, transfers, and headless jobs. Used only when worker exceptions are enabled. |
 
-App roots need a `DISPLAY` or `WAYLAND_DISPLAY`; all their owned descendant processes follow their
-policy, including helpers without either variable. To include standalone
+Owned descendants follow their app root, including helpers without display variables.
+Families spanning known displays stay running. To include standalone
 Node/Bun/Deno servers, add their executable names to `suspend`. The controller's own ancestor family is always protected.
 
 Media detection listens to **all** registered MPRIS players and maps their PIDs
@@ -277,7 +321,7 @@ Only the needed backend is started. No browser extension or remote-debugging por
 ./background-suspend run --suspend-media 'chrome*'  # Override media for selected roots
 ./background-suspend run --worker-exceptions       # Opt in to worker exceptions
 ./background-suspend run --config ./custom.toml    # Alternative policy
-./background-suspend resume                       # Resume configured app families
+./background-suspend resume                       # Release recorded stops, even with broken TOML
 ```
 
 `list` previews the policy decisions for each app family. The ignore list always wins, including in `gaming` mode.
@@ -295,11 +339,11 @@ The same tooling runs directly on Arch with X11/VNC or Wayland. Install the
 runtime dependencies, clone this repository, and enable the user service:
 
 ```sh
-sudo pacman -S --needed python python-dbus python-gobject
+sudo pacman -S --needed python python-dbus python-gobject iproute2
 git clone https://github.com/dagelf/vampireslayer ~/vampireslayer
 cd ~/vampireslayer
 # For X11/VNC sessions:
-sudo pacman -S --needed xorg-xinput coreutils
+sudo pacman -S --needed xorg-xinput xorg-xprop coreutils
 
 mkdir -p ~/.config/systemd/user
 install -m 644 background-suspend.service ~/.config/systemd/user/
@@ -354,8 +398,20 @@ The earlier `firefox-browser.scope` launch recipe is also recognized.
 
 Close and reopen an existing browser to move it into the new launch setup.
 Opening another window in an already-running instance retains its original scope.
-Use `background-suspend resume` to thaw managed scopes, including orphaned helpers.
-This requires systemd's user manager with cgroup v2.
+Managed scopes require systemd's user manager with cgroup v2.
+
+### Recovery
+
+The watcher records each stop in a private runtime directory under
+`$XDG_RUNTIME_DIR/vampireslayer-$UID` before requesting it. The journal uses the
+boot ID, process start times and scope inodes. It skips processes already
+stopped and scopes already frozen. Recovery can reach surviving helpers after
+a parent exits. It ignores the current policy and retries unresolved records.
+Run `./background-suspend resume` as the same user with the same runtime directory.
+Stop the watcher first to prevent reapplying idle policy.
+
+Signals cannot track multiple independent owners of one stop. Avoid combining
+this watcher with another tool that stops the same applications concurrently.
 
 ### Upgrading from firefox-idle
 

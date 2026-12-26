@@ -1,11 +1,15 @@
 [Unit]
+StartLimitIntervalSec=60
+StartLimitBurst=4
 Description=Suspend idle browser and Electron app families on X11/VNC and Wayland
 
 [Service]
 Type=simple
-ExecStart=%h/vampireslayer/background-suspend run --minutes 15
+ExecStart=%h/vampireslayer/background-suspend run
 ExecStopPost=%h/vampireslayer/background-suspend resume
-TimeoutStopSec=5
+TimeoutStopSec=30
+Restart=on-failure
+RestartSec=5
 
 [Install]
 WantedBy=default.target

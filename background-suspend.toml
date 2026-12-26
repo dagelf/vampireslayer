@@ -5,8 +5,15 @@
 # the optional colorIcons setting is controlled through Omarchy's bar settings.
 icon_style = "banner"
 
+# Watching uses this many idle minutes. CLI --minutes overrides it.
+idle_minutes = 15
+
+# Gaming is opt-in. Only windowless members of the suspend list can qualify.
+# Example: gaming = ["slack", "discord*"]. Browsers stay running.
+gaming = []
+
 # Executable basenames, case-insensitive shell globs. Entire process families
-# follow the app root. DISPLAY or WAYLAND_DISPLAY identifies its desktop session.
+# follow their root. Missing display information is checked against live sockets.
 suspend = [
   "firefox", "firefox-esr", "librewolf", "waterfox*", "floorp", "zen", "zen-browser",
   "chromium", "chromium-browser", "chrome", "google-chrome*", "opera*",
@@ -19,7 +26,7 @@ suspend = [
   "obsidian", "notion", "notion-app", "joplin", "joplin-desktop", "logseq",
   "standard-notes", "simplenote", "postman", "insomnia", "figma-linux",
   "github-desktop", "gitkraken", "beekeeper-studio", "mongodb-compass",
-  "bitwarden", "1password", "drawio", "balena-etcher", "etcher",
+  "drawio", "balena-etcher", "etcher",
 ]
 
 # Detect renamed Electron executables next to resources/app.asar or electron.asar.
@@ -27,7 +34,7 @@ detect_electron = true
 
 # Always keep these app families running, including in gaming mode.
 # Matching any member protects the entire family. Example: ["code", "slack"].
-ignore = []
+ignore = ["1password*", "bitwarden*"]
 
 # Playing media protects every app by default. Override for named app roots,
 # e.g. ["chromium", "chrome", "discord*"], or ["*"] to suspend even with media.

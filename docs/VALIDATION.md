@@ -1,5 +1,61 @@
 # Validation
 
+## 1.3.0 — Omarchy safety and browser detection (2026-12-26)
+
+The [original review](OMARCHY-REVIEW.md) covers the previous behavior at
+`7279e7c` and `4fa977d`. The results below apply to the 1.3.0 changes.
+The plugin was neither installed nor enabled for these tests.
+
+### Real browser previews
+
+All eight cases passed with temporary profiles, a private bus and either
+headless Mutter 51.2 with XWayland disabled or Xvfb. Each test checked that
+`list` identified the correct main PID on the correct display under the
+shipped policy. No browser was suspended in these tests.
+
+| Application | Wayland | X11 | Evidence used |
+| --- | --- | --- | --- |
+| Google Chrome 154.0.8037.57, packaged launcher | Pass | Pass | Connected socket, zeroed environment |
+| Google Chrome without a startup window | Pass | — | Connected socket, zeroed environment |
+| Chromium 158.0.8127.107, packaged launcher | Pass | Pass | Connected socket, zeroed environment |
+| Electron 44.11.2 with a blank BrowserWindow | Pass | — | Connected socket, zeroed environment |
+| Firefox 161.0.1 | Pass | Pass | Display variable |
+
+The windowless launch used `--keep-alive-for-test` with a fresh Chrome
+profile. The old revisions missed every socket-dependent case. Direct
+execution of the Chrome binary bypassed the bug on X11, so the test uses
+the packaged launcher. To reproduce with the same launcher locations, run
+
+```sh
+python3 tests/live_browser_preview.py /opt/google/chrome/google-chrome /usr/bin/chromium /usr/bin/electron44 /usr/bin/firefox
+python3 tests/live_browser_preview.py --windowless /opt/google/chrome/google-chrome
+python3 tests/live_browser_preview.py --x11 /opt/google/chrome/google-chrome /usr/bin/chromium /usr/bin/firefox
+```
+
+### Recovery and policy
+
+- Python 3.14.10 reported 64 tests, 4 skipped, no failures. The private-bus wrappers execute three skipped cases separately. The fourth, the live systemd test, passed in a separate invocation with a uniquely named disposable user service. Its cleanup marker appeared after both normal stop and forced termination.
+- A disposable watcher exited without cleanup after stopping a synthetic app. A new process recovered it with changed and malformed TOML. The suite also checks pre-existing stops, orphan recovery, display separation, partial recovery failures, stale process and scope identities, and refusal to thaw an unowned scope.
+- A private Wayland peer received the inhibitor-aware request and the configured seven-minute interval. Injected events drove the real backend with a fake Omarchy status command. The app stopped at idle, resumed on an app inhibitor, stopped again when cleared, and resumed on compositor loss. The backend exited with an error so systemd could restart it.
+- Tests cover Stay Awake, unavailable status, Hyprland window-list parsing, Gaming opt-in, protected browsers and password managers, and persistence of the off preference.
+- Qt 6 lint completed without syntax errors. Quickshell and Omarchy import metadata were unavailable, so there were unresolved type warnings.
+
+### Limits and upgrade precautions
+
+The real Omarchy bar, live Hyprland window transitions, application hang
+dialogs, password manager integrations, VNC concurrency and battery savings
+were not tested in this run. The systemd test verified the cleanup hook,
+not restart timing. The backend checks Omarchy IPC every two seconds during
+idle and configured Gaming. A newly arriving inhibitor can take a check
+interval plus IPC latency to be observed. Calls without a desktop inhibitor
+or MPRIS playback still need an ignore rule.
+
+Stop the previous watcher and resume its targets before replacing the old
+checkout. Version 1.3.0 only releases recorded stops. Existing user TOML
+files retain their settings. Gaming needs explicit selections in `gaming`,
+and `idle_minutes` defaults to 15. The plugin requires Omarchy status with
+`appInhibitors`. An unsupported API causes a visible failure.
+
 ## Failed scope creation (2026-11-05)
 
 The host user manager refused new scopes with permission errors, including a

@@ -126,7 +126,7 @@ class PlainLines(Lines):
 
 
 class WaylandProtocolTests(unittest.TestCase):
-    def test_input_idle_events_multiseat_and_disconnect(self):
+    def test_inhibitor_aware_v2_events_multiseat_and_disconnect(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory, 'wayland-test')
             server = Compositor(path, seats=2)
@@ -136,8 +136,8 @@ class WaylandProtocolTests(unittest.TestCase):
             self.addCleanup(self.stop, child)
             events = PlainLines(child.stdout)
             first, second = server.requests.get(timeout=5), server.requests.get(timeout=5)
-            self.assertEqual(first[1:3], (2, 1234))
-            self.assertEqual(second[1:3], (2, 1234))
+            self.assertEqual(first[1:3], (1, 1234))
+            self.assertEqual(second[1:3], (1, 1234))
             self.assertEqual(events.read(), 'active')
             server.send(first[0], 0)
             server.send(second[0], 0)
@@ -179,6 +179,40 @@ class WaylandProtocolTests(unittest.TestCase):
 
 class WaylandStateTests(unittest.TestCase):
     assert_state = fixtures.IdleTests.assert_state
+
+    def test_plugin_inhibition_and_disconnect_recover_real_child(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        path = Path(directory)
+        server = Compositor(path / 'wayland-test')
+        self.addCleanup(server.close)
+        status = path / 'status.json'
+        status.write_text(json.dumps(dict(enabled=True, stayAwake=False, appInhibitors=[])))
+        ipc = path / 'omarchy-shell'
+        ipc.write_text('#!/bin/sh\n[ "$*" = "omarchy.idle status" ] || exit 1\ncat "$XDG_RUNTIME_DIR/status.json"\n')
+        ipc.chmod(0o700)
+        config = path / 'policy.toml'
+        config.write_text('suspend=["vs-idle-fixture"]\ndetect_electron=false\nsuspend_media=["*"]\nidle_minutes=7\n')
+        env = dict(os.environ, WAYLAND_DISPLAY='wayland-test', XDG_RUNTIME_DIR=directory,
+                   PATH=directory + os.pathsep + os.environ['PATH'])
+        child = subprocess.Popen(['vs-idle-fixture', '-c', 'import signal; signal.pause()'],
+                                 executable=sys.executable, env=env)
+        self.addCleanup(child.wait, 3)
+        self.addCleanup(child.kill)
+        watcher = subprocess.Popen([fixtures.SCRIPT, 'run', '--omarchy', '--config', config],
+                                   env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(WaylandProtocolTests.stop, watcher)
+        notification, opcode, timeout, _ = server.requests.get(timeout=5)
+        self.assertEqual((opcode, timeout), (1, 420000))
+        server.send(notification, 0)
+        self.assert_state([child.pid], True)
+        status.write_text(json.dumps(dict(enabled=False, stayAwake=False, appInhibitors=['call'])))
+        self.assert_state([child.pid], False)
+        status.write_text(json.dumps(dict(enabled=True, stayAwake=False, appInhibitors=[])))
+        self.assert_state([child.pid], True)
+        server.close()
+        self.assertNotEqual(watcher.wait(timeout=5), 0)
+        self.assertIn(b'idle monitoring lost', watcher.stderr.read())
+        self.assert_state([child.pid], False)
 
     def test_native_process_without_display_is_selected_and_resumed(self):
         with tempfile.TemporaryDirectory() as directory:

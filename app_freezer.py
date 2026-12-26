@@ -26,7 +26,7 @@ def app_scope(pid):
     return None
 
 
-def freeze_family(root_pid, pids, freeze):
+def freeze_family(root_pid, pids, freeze, claim=None):
     """Return True for a managed scope, including when freezing is refused.
 
     A managed app must never silently fall back to per-PID SIGSTOP. Membership
@@ -37,6 +37,7 @@ def freeze_family(root_pid, pids, freeze):
     if scope is None:
         return False
     path, unit = scope
+    attempted = False
     try:
         if freeze:
             actual = set()
@@ -67,12 +68,17 @@ def freeze_family(root_pid, pids, freeze):
             elif any(app_scope(pid) != scope and (PROC / str(pid)).exists() for pid in pids):
                 print(f'Keeping {unit} running: app family spans scopes', file=sys.stderr)
                 freeze = False
+        # The journal handles releasing any earlier freeze on refusal. Never
+        # touch a scope that another tool already froze.
+        if claim is not None and (not freeze or not claim(path)):
+            return True
+        attempted = freeze
         result = subprocess.run(['systemctl', '--user', 'freeze' if freeze else 'thaw', unit],
                                 capture_output=True, text=True, timeout=10)
         if result.returncode:
             raise RuntimeError(result.stderr.strip())
     except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
-        if freeze:
+        if attempted:
             # A timed-out freeze may still complete; explicitly cancel it.
             subprocess.run(['systemctl', '--user', 'thaw', unit], capture_output=True, timeout=10)
         raise RuntimeError(f'Cannot {"freeze" if freeze else "thaw"} {unit}: {error}') from error
@@ -86,20 +92,3 @@ def scope_members(pid):
         return set()
     return {int(member) for file in scope[0].rglob('cgroup.procs')
             for member in file.read_text().split()}
-
-
-def thaw_scopes():
-    """Recovery also reaches frozen helpers whose browser root has exited."""
-    try:
-        result = subprocess.run(['systemctl', '--user', 'list-units', '--plain', '--no-legend',
-                                 'app-vampireslayer-*.scope', 'firefox-browser.scope'],
-                                capture_output=True, text=True, timeout=10)
-    except FileNotFoundError:
-        return  # The signal backend also supports desktops without systemd.
-    if result.returncode:
-        return  # No reachable user manager means no scopes to recover here.
-    units = [line.split()[0] for line in result.stdout.splitlines()
-             if line.split() and SCOPE.fullmatch(line.split()[0])]
-    if units:
-        subprocess.run(['systemctl', '--user', 'thaw', *units], check=True,
-                       capture_output=True, text=True, timeout=10)
