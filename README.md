@@ -25,10 +25,16 @@ Media exemptions follow actual MPRIS `Playing` status.
 An **Omarchy plugin for Hyprland**, with automatic Wayland and X11/VNC support.
 Keep detected music and video playing, choose an ignore list for apps that must
 stay awake, or suspend even with media. Optional background-worker exceptions
-let you preserve builds and other jobs. They are off by default. No browser
-extension or second Quickshell instance is required.
+let you preserve builds and other jobs. They are off by default. No polling
+loop, browser extension or second Quickshell instance is required: every
+decision is triggered by an idle, input, media or window event.
 
-**Upgrading to 1.3.0?** Stop the old watcher and resume its apps **before**
+**What changed in 1.3.1:** works with Omarchy 4.x's `idle` IPC target, app
+keep-awake requests are overridden by default (`respect_inhibitors`), no
+two-second rechecks in Watching or Gaming, and password managers are no longer
+exempt unless you list them in `ignore`.
+
+**Upgrading to 1.3.0 or later?** Stop the old watcher and resume its apps **before**
 replacing its files. Older versions did not record stops. The new recovery
 command can only release stops recorded by this version. Existing personal
 TOML files are preserved. Add `gaming` to select any Gaming targets.
@@ -43,7 +49,7 @@ Hover for the current state, what it does, and the next action.
 
 | Mode | What happens |
 | --- | --- |
-| **Slayer watching** | Pause eligible families when idle and permitted by Omarchy. The default is 15 minutes. Input resumes them. |
+| **Slayer watching** | Pause eligible families after 15 minutes without keyboard or mouse input (`idle_minutes`). Input resumes them. Set `respect_inhibitors = true` to honor keep-awake requests. |
 | **Gaming mode** | Pause only explicitly selected windowless apps on this desktop. The initial list is empty. |
 | **Slayer suspended** | Resume the apps and turn automatic suspension off. The vampire stays in the bar, ready to wake up. |
 
@@ -55,8 +61,9 @@ window on any workspace protects its entire family. On Hyprland this requires
 be verified, Gaming releases its stops and reports an error. Other Wayland
 compositors can still use Watching.
 
-The plugin checks Omarchy idle permission and window ownership during
-configured Gaming at two-second intervals and on media changes. A windowless
+Gaming re-checks window ownership only when Hyprland reports a window opening,
+closing or minimizing, and when media playback changes. There is no timer.
+Outside Hyprland it decides on entry and on media changes. A windowless
 app can still handle background requests. Only select apps you can leave
 unresponsive while playing. Do not select a custom browser or password agent.
 
@@ -150,8 +157,9 @@ Vampire Slayer is the plugin name; `background-suspend` remains the standalone C
 
 Requires Omarchy Quattro's plugin system, systemd user services, Python 3.11+,
 `python-dbus`, and `python-gobject` on Arch. Hyprland already provides the Wayland
-client library. Use an Omarchy release whose `omarchy-shell omarchy.idle status`
-reports `enabled`, `stayAwake` and `appInhibitors`. Install `iproute2` for the
+client library. With `respect_inhibitors = true`, the plugin reads
+`omarchy-shell idle status` (falling back to the `omarchy.idle` target), which
+must report `stayAwake` and `appInhibitors`. Install `iproute2` for the
 `ss` socket lookup used by Chrome and Electron. X11/VNC watching additionally uses `xorg-xinput` and `coreutils`.
 Install the dependencies with your package manager.
 
@@ -258,11 +266,37 @@ The exported `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, and `DISPLAY` identify the cu
 Wayland session and its XWayland server. Launch independent X11/VNC sessions with
 `WAYLAND_DISPLAY` unset so they do not inherit the host session's identity.
 
-Both versions of ext-idle-notify respect compositor inhibitors. The plugin
-also checks Omarchy’s Stay Awake and app inhibitors at startup, before pausing,
-and every two seconds during compositor idle. Inhibiting releases existing
-stops. When the inhibitor clears, an already-idle desktop may pause again.
-Unavailable or unsupported IPC prevents suspension and triggers recovery.
+### Keep-awake requests (`respect_inhibitors`)
+
+Browsers ask the desktop to stay awake while a video plays (a "Video Wake
+Lock"), and Omarchy has its own Stay Awake toggle. By default
+(`respect_inhibitors = false`) Vampire Slayer overrides both: it asks the
+compositor for input-only idle events (ext-idle-notify v2
+`get_input_idle_notification`), so only the keyboard and mouse decide. Media
+that is actually playing is still protected through MPRIS, independently.
+
+With `respect_inhibitors = true`:
+
+- Compositor idle inhibitors (typically visible or fullscreen video) hold the
+  idle countdown, using the inhibitor-aware `get_idle_notification` request.
+- Under Omarchy, Stay Awake keeps every app running, and an app holding an
+  `org.freedesktop.ScreenSaver` inhibit keeps its own family running while
+  others pause. Inhibitor names are matched to app families by executable name,
+  app id (`org.mozilla.firefox`) or launcher directory (Chrome reports
+  `/opt/google/chrome/google-chrome`).
+- Omarchy's state is read **once per decision**: when idle begins and when
+  media playback changes. Omarchy publishes no change event, and a paused app
+  cannot take a new inhibit, so nothing is re-checked on a timer. An inhibitor
+  released mid-idle is noticed at the next media change or idle period.
+- If the status cannot be read, apps stay running. The watcher also refuses to
+  start if Omarchy's status is unavailable at startup.
+
+Calls are not reliably protected by either setting. Omarchy deliberately
+leaves `org.freedesktop.PowerManagement` unowned, so audio, downloads and
+audio-only WebRTC calls create no keep-awake request there, and browsers
+usually do not expose a live call as an MPRIS player. Whether a video call
+holds a video wake lock is untested. Protect call apps with `ignore`.
+
 The threshold is independent of the screen lock. Standalone `run` uses the
 compositor alone unless you pass `--omarchy`.
 
@@ -282,10 +316,11 @@ editing your user policy. Patterns are case-insensitive shell globs, not regular
 | Setting | Default and meaning |
 | --- | --- |
 | `idle_minutes` | 15 by default. Accepts whole minutes from 1 to 71582. |
+| `respect_inhibitors` | `false`: only input decides idle; app keep-awake requests and Stay Awake are overridden. `true`: see [Keep-awake requests](#keep-awake-requests-respect_inhibitors). |
 | `gaming` | Empty by default. Only matching eligible roots may pause in Gaming. |
 | `suspend` | Firefox, Chromium, Chrome, Opera, Brave, other browser variants, common Electron apps and editors, Electron and NW.js runtimes. Matches executable basenames. |
 | `detect_electron` | `true`: also recognize renamed executables with adjacent `resources/app.asar` or `resources/electron.asar`. |
-| `ignore` | Defaults to `["1password*", "bitwarden*"]`. A match anywhere protects the family. Both patterns remain protected even with older personal configs. |
+| `ignore` | `[]`. A match anywhere protects the family. Add `"1password*"` or `"bitwarden*"` if background jobs use their SSH agent or CLI while you are away. |
 | `suspend_media` | `[]`: keep every app with detected playing media awake. List app-root executable patterns to suspend them even with media; `["*"]` disables media exemptions entirely. |
 | `worker_exceptions` | `false`: opt in to preserving apps with matching background workers. |
 | `background_workers` | Configurable process/argument-token patterns for Node, builds, language servers, explicit worker scripts, transfers, and headless jobs. Used only when worker exceptions are enabled. |

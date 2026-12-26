@@ -14,7 +14,9 @@ BarWidget {
         : mode === "failed" ? "Check the user journal. Click to retry Watching."
         : mode === "gaming" ? (service.gamingConfigured ? "Only selected windowless apps can pause."
             : "No apps selected. Set gaming in the TOML.")
-        : mode === "watching" ? "Pause eligible apps after " + service.idleMinutes + " min idle when Omarchy allows."
+        : mode === "watching" ? "Pause eligible apps after " + service.idleMinutes + " min without input."
+            + (service.respectInhibitors ? "\nKeep-awake requests and Stay Awake are respected."
+                : "\nApp keep-awake requests are overridden.")
         : "Automatic suspension is off."
     implicitWidth: button.implicitWidth
     implicitHeight: barSize

@@ -7,7 +7,7 @@ No input contents are stored. Requires Python 3.11+ and Linux pidfds.
 """
 import argparse
 import ctypes
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from fnmatch import fnmatchcase
 import json
 import os
@@ -16,6 +16,7 @@ import re
 import select
 import selectors
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -23,7 +24,8 @@ import time
 import tomllib
 
 from app_freezer import app_scope, freeze_family
-from desktop import DesktopSockets, idle_allowed, mapped_clients
+from desktop import (DesktopSockets, inhibitor_apps, inhibitor_matches, mapped_clients,
+                     omarchy_idle_status)
 from suspension import transition
 
 SERVICE = 'background-suspend.service'
@@ -47,6 +49,12 @@ class Policy:
     icon_style: str = 'banner'
     idle_minutes: int = 15
     gaming: list = field(default_factory=list)
+    # Off: keyboard/mouse input alone decides idle, and app keep-awake requests
+    # are overridden. On: compositor inhibitors pause the idle countdown and,
+    # under Omarchy, Stay Awake and ScreenSaver inhibits keep apps running.
+    respect_inhibitors: bool = False
+    # Set by --omarchy at run time, never from TOML.
+    omarchy: bool = field(default=False, metadata={'runtime': True})
 
     @property
     def needs_media(self):
@@ -56,7 +64,7 @@ class Policy:
 def load_policy(path=CONFIG):
     with Path(path).open('rb') as stream:
         data = tomllib.load(stream)
-    allowed = set(Policy.__dataclass_fields__)
+    allowed = {f.name for f in fields(Policy) if not f.metadata.get('runtime')}
     if data.keys() - allowed:
         raise ValueError(f'Unknown config keys: {sorted(data.keys() - allowed)}')
     for key in ('suspend', 'ignore', 'suspend_media', 'background_workers', 'gaming'):
@@ -64,7 +72,7 @@ def load_policy(path=CONFIG):
         if not isinstance(value, list) or any(not isinstance(p, str) or not p.strip() for p in value):
             raise ValueError(f'{key} must be a list of nonempty glob patterns')
         data[key] = value
-    for key in ('detect_electron', 'worker_exceptions'):
+    for key in ('detect_electron', 'worker_exceptions', 'respect_inhibitors'):
         if key in data and type(data[key]) is not bool:
             raise ValueError(f'{key} must be true or false')
     if 'icon_style' in data and not isinstance(data['icon_style'], str):
@@ -230,18 +238,37 @@ def app_families(processes, policy, display=None, skipped=None):
     return [(processes[root], members, candidates[root]) for root, members in families.items()]
 
 
-# Older personal configs can still list these apps or detect their bundles.
-PROTECTED = ('1password*', 'bitwarden*')
+# Gaming never pauses a browser: on Omarchy it also hosts web apps and opens links.
 BROWSERS = ('chrome', 'chromium*', 'google-chrome*', 'brave*', 'opera*', 'vivaldi*',
             'microsoft-edge*', 'msedge*', 'firefox*', 'librewolf', 'waterfox*',
             'floorp', 'zen', 'zen-browser', 'helium*')
+# Every family stays running: Stay Awake is on, or Omarchy's state is unknown.
+KEEP_ALL = 'keep all'
 
 
-def exemption(root, members, policy, playing, windows=None):
+def inhibitor_vetoes(policy):
+    """Read Omarchy's keep-awake state once for this freeze decision.
+
+    Returns None when inhibitors are overridden (the default) or Omarchy is
+    not in use, KEEP_ALL when nothing may be frozen, otherwise the app names
+    holding ScreenSaver inhibits. Unreadable state keeps apps running.
+    """
+    if not policy.respect_inhibitors or not policy.omarchy:
+        return None
+    try:
+        status = omarchy_idle_status()
+    except RuntimeError as error:
+        print(f'{error}; keeping apps running', file=sys.stderr, flush=True)
+        return KEEP_ALL
+    if status['stayAwake'] or status.get('stayAwakeStateLoaded', True) is not True:
+        print('Omarchy Stay Awake is on; keeping apps running', flush=True)
+        return KEEP_ALL
+    return inhibitor_apps(status)
+
+
+def exemption(root, members, policy, playing, windows=None, vetoes=None):
     """Any protected member keeps the whole family running."""
     names = set().union(*(p.names for p in members))
-    if matches(PROTECTED, names):
-        return 'password manager'
     if any(p.scope and p.scope != root.scope for p in members):
         return 'multiple displays'
     if windows is not None:
@@ -253,6 +280,8 @@ def exemption(root, members, policy, playing, windows=None):
         return 'ignored'
     if any(p.pid == os.getpid() for p in members):
         return 'controller'
+    if vetoes and any(inhibitor_matches(app, members) for app in vetoes):
+        return 'keeping screen awake'
     if policy.worker_exceptions and any(matches(policy.background_workers, p.worker_names) for p in members):
         return 'background worker'
     if not matches(policy.suspend_media, root.names):
@@ -267,8 +296,8 @@ def pin(proc):
     """Check start time after opening a pidfd, before signalling the identity."""
     fd = os.pidfd_open(proc.pid)
     try:
-        fields = Path(f'/proc/{proc.pid}/stat').read_text(errors='replace').rsplit(')', 1)[1].split()
-        if int(fields[19]) != proc.started:
+        stat_fields = Path(f'/proc/{proc.pid}/stat').read_text(errors='replace').rsplit(')', 1)[1].split()
+        if int(stat_fields[19]) != proc.started:
             raise ProcessLookupError('Process identity changed')
         return fd
     except BaseException:
@@ -282,38 +311,66 @@ def app_signal(name, display=None, playing=None, policy=None, worker_watch=None,
         if name == 'SIGCONT':
             return
         policy = policy if policy is not None else load_policy()
-        for root, members, _ in app_families(process_snapshot(), policy, display):
-            reason = exemption(root, members, policy, playing, windows)
-            if reason == 'background worker' and worker_watch is not None:
-                for proc in members:
-                    if matches(policy.background_workers, proc.worker_names):
-                        worker_watch(proc)
-            if reason:
-                continue
-            try:
-                root_fd = pin(root)
-            except (FileNotFoundError, ProcessLookupError, PermissionError):
-                continue
-            try:
-                if freeze_family(root.pid, [p.pid for p in members], True,
-                                 lambda path: journal.claim_scope(path, root.scope)):
-                    continue
-                journal.stop(root, root_fd, root.scope)
-            except (FileNotFoundError, ProcessLookupError):
-                continue
-            finally:
-                os.close(root_fd)
-            for proc in members:
-                if proc.pid == root.pid:
+        vetoes = inhibitor_vetoes(policy)
+        if vetoes == KEEP_ALL:
+            return  # The transition releases anything frozen earlier.
+        pending = []  # (record key, pidfd), signalled after one journal write.
+        try:
+            for root, members, _ in app_families(process_snapshot(), policy, display):
+                reason = exemption(root, members, policy, playing, windows, vetoes)
+                if reason == 'background worker' and worker_watch is not None:
+                    for proc in members:
+                        if matches(policy.background_workers, proc.worker_names):
+                            worker_watch(proc)
+                if reason:
                     continue
                 try:
-                    fd = pin(proc)
-                    try:
-                        journal.stop(proc, fd, root.scope)
-                    finally:
-                        os.close(fd)
+                    root_fd = pin(root)
                 except (FileNotFoundError, ProcessLookupError, PermissionError):
                     continue
+                try:
+                    scoped = freeze_family(root.pid, [p.pid for p in members], True,
+                                           lambda path: journal.claim_scope(path, root.scope))
+                except (FileNotFoundError, ProcessLookupError):
+                    os.close(root_fd)
+                    continue
+                except BaseException:
+                    os.close(root_fd)
+                    raise
+                if scoped:
+                    os.close(root_fd)
+                    continue
+                # Root first, to limit new children during the transition.
+                for proc in sorted(members, key=lambda p: p.pid != root.pid):
+                    try:
+                        fd = root_fd if proc.pid == root.pid else pin(proc)
+                    except (FileNotFoundError, ProcessLookupError, PermissionError):
+                        continue
+                    try:
+                        key = journal.prepare(proc, root.scope)
+                    except (FileNotFoundError, ProcessLookupError, PermissionError):
+                        key = None
+                    if key is None:
+                        os.close(fd)
+                    else:
+                        pending.append((key, fd))
+            # Publish every target before signalling, so even SIGKILL cannot lose one.
+            journal.commit()
+            failed = []
+            for key, fd in pending:
+                try:
+                    signal.pidfd_send_signal(fd, signal.SIGSTOP)
+                except ProcessLookupError:
+                    journal.discard(key)
+                except OSError as error:
+                    journal.discard(key)
+                    failed.append(error)
+            journal.commit()
+            if failed:
+                raise failed[0]
+        finally:
+            for _, fd in pending:
+                os.close(fd)
 
 
 def media_watch():
@@ -509,45 +566,21 @@ class CompositorIdle(Idle):
 
     def activity(self):
         self.inactive = False
-        self.next_check = 0
         super().activity()
 
-    guard = None
-    next_check = 0
-
     def timeout(self):
-        if not self.inactive:
-            return None
-        if self.guard:
-            return max(0, self.next_check - self.clock())
-        return None if self.paused else 0
-
-    def expire(self):
-        if self.guard and self.timeout() == 0:
-            allowed = self.guard()
-            if not allowed:
-                self.resume()
-            else:
-                super().expire()
-            self.next_check = self.clock() + 2
-        elif not self.guard:
-            super().expire()
-
-    def media_changed(self):
-        if self.paused and self.guard and not self.guard():
-            self.resume()
-        else:
-            super().media_changed()
+        return 0 if self.inactive and not self.paused else None
 
 
 class WaylandSession(Session):
-    def __init__(self, display, identity, seconds, playing, send):
+    def __init__(self, display, identity, seconds, playing, send, respect_inhibitors=False):
         self.display, self.identity = display, identity
         self.idle = CompositorIdle(seconds, lambda name: send(name, display, playing), label=f'Apps on {display}')
         self.ready, self.buffer = False, b''
         self.process = subprocess.Popen(
             [sys.executable, str(Path(__file__).with_name('wayland_idle.py')),
-             display.removeprefix('wayland:'), str(round(seconds * 1000))], stdout=subprocess.PIPE)
+             display.removeprefix('wayland:'), str(round(seconds * 1000)),
+             *(['inhibitors'] if respect_inhibitors else [])], stdout=subprocess.PIPE)
 
     def feed(self, data):
         self.buffer += data
@@ -581,6 +614,8 @@ def displays():
 
 def watch(seconds, policy=None, omarchy=False):
     policy = policy if policy is not None else load_policy()
+    policy.omarchy = policy.omarchy or omarchy
+    omarchy = policy.omarchy
     sessions = {}
     playing = set()
     media = None
@@ -609,8 +644,8 @@ def watch(seconds, policy=None, omarchy=False):
             selector.register(notify, selectors.EVENT_READ)
             # Recover before checking external services.
             app_signal('SIGCONT', policy=policy)
-            if omarchy:
-                idle_allowed()  # An unsupported status API must surface at startup.
+            if omarchy and policy.respect_inhibitors:
+                omarchy_idle_status()  # An unsupported status API must surface at startup.
             if policy.needs_media:
                 media = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), 'media-watch'],
                                          stdout=subprocess.PIPE)
@@ -653,9 +688,11 @@ def watch(seconds, policy=None, omarchy=False):
                 for display, identity in current.items():
                     if display not in sessions:
                         session_type = WaylandSession if display == wayland else Session
-                        session = session_type(display, identity, seconds, playing, send)
-                        if omarchy:
-                            session.idle.guard = idle_allowed
+                        if session_type is WaylandSession:
+                            session = session_type(display, identity, seconds, playing, send,
+                                                   policy.respect_inhibitors)
+                        else:
+                            session = session_type(display, identity, seconds, playing, send)
                         sessions[display] = session
                         selector.register(session.process.stdout, selectors.EVENT_READ, session)
                         print(f'Watching display {display}', flush=True)
@@ -785,9 +822,9 @@ def gaming_display():
     return display
 
 
-def gaming_apply(policy, playing, display, omarchy=False, previous=None):
+def gaming_apply(policy, playing, display, previous=None):
     # Never infer eligibility from the absence of a window-list service.
-    if not policy.gaming or (omarchy and not idle_allowed()):
+    if not policy.gaming:
         if previous != 'inhibited':
             app_signal('SIGCONT', display)
         return 'inhibited'
@@ -801,34 +838,89 @@ def gaming_apply(policy, playing, display, omarchy=False, previous=None):
     return current
 
 
+# Hyprland events that can change which processes own a mapped window.
+WINDOW_EVENTS = {b'openwindow', b'closewindow', b'minimized'}
+
+
+def hyprland_events():
+    """Connect to Hyprland's event socket, or None outside Hyprland."""
+    signature = os.environ.get('HYPRLAND_INSTANCE_SIGNATURE')
+    if not signature or '/' in signature:
+        return None
+    runtime = Path(os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}')
+    for base in (runtime / 'hypr', Path('/tmp/hypr')):
+        path = base / signature / '.socket2.sock'
+        if path.exists():
+            connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                connection.connect(str(path))
+            except OSError:
+                connection.close()
+                raise
+            return connection
+    raise RuntimeError('Hyprland event socket not found')
+
+
+def lines_from(buffer, data, limit=65536):
+    buffer += data
+    lines = buffer.split(b'\n')
+    buffer = lines.pop()
+    if len(buffer) > limit:
+        raise ValueError('Oversized event line')
+    return buffer, lines
+
+
 def gaming_watch(policy, omarchy=False):
-    """Recheck desktop vetoes even if media playback never changes."""
+    """Re-evaluate only on media and window events; never on a timer.
+
+    Outside Hyprland, window changes have no event source: Gaming then
+    decides on entry and on media changes only.
+    """
+    policy.omarchy = policy.omarchy or omarchy
     display = gaming_display()
-    media = None
-    try:
-        if not policy.gaming:
-            while True:
-                signal.pause()
-        if policy.needs_media:
-            media = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), 'media-watch'],
-                                     stdout=subprocess.PIPE, bufsize=0)
-        playing = None if media else set()
-        previous = None
+    if not policy.gaming:
         while True:
-            if media:
-                if select.select([media.stdout], [], [], 2)[0]:
-                    line = media.stdout.readline(65537)
-                    if not line:
-                        raise RuntimeError('Media watcher ended; gaming mode released')
-                    if len(line) > 65536 or not line.endswith(b'\n'):
-                        raise ValueError('Invalid media update')
-                    pids = parse_media(line)
-                    playing = None if pids is None else set(pids)
-            previous = gaming_apply(policy, playing, display, omarchy, previous)
-            if not media:
-                time.sleep(2)
+            signal.pause()
+    media = events = None
+    try:
+        with selectors.DefaultSelector() as selector:
+            if policy.needs_media:
+                media = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), 'media-watch'],
+                                         stdout=subprocess.PIPE, bufsize=0)
+                selector.register(media.stdout, selectors.EVENT_READ, 'media')
+            events = hyprland_events()
+            if events is not None:
+                selector.register(events, selectors.EVENT_READ, 'windows')
+            playing = None if media else set()
+            previous = gaming_apply(policy, playing, display)
+            if not selector.get_map():
+                while True:  # Nothing can change the decision; wait for stop.
+                    signal.pause()
+            buffers = {'media': b'', 'windows': b''}
+            while True:
+                changed = False
+                for key, _ in selector.select():
+                    if key.data == 'media':
+                        data = os.read(key.fd, 65536)
+                        if not data:
+                            raise RuntimeError('Media watcher ended; gaming mode released')
+                        buffers['media'], lines = lines_from(buffers['media'], data)
+                        if lines:
+                            pids = parse_media(lines[-1])
+                            playing = None if pids is None else set(pids)
+                            changed = True
+                    else:
+                        data = events.recv(65536)
+                        if not data:
+                            raise RuntimeError('Hyprland event socket closed; gaming mode released')
+                        buffers['windows'], lines = lines_from(buffers['windows'], data)
+                        changed |= any(line.split(b'>>', 1)[0] in WINDOW_EVENTS for line in lines)
+                if changed:
+                    previous = gaming_apply(policy, playing, display, previous)
     finally:
         app_signal('SIGCONT', display)
+        if events is not None:
+            events.close()
         if media is not None:
             media.terminate()
             try:
@@ -843,7 +935,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=('start', 'stop', 'status', 'gaming', 'gaming-run', 'run', 'resume', 'list', 'media-watch'), nargs='?', default='status')
     parser.add_argument('--minutes', type=int, help='Override idle_minutes from TOML')
-    parser.add_argument('--omarchy', action='store_true', help='Require Omarchy idle permission')
+    parser.add_argument('--omarchy', action='store_true',
+                        help='Running under Omarchy; with respect_inhibitors, honor Stay Awake and app inhibits')
     parser.add_argument('--config', type=Path, default=None, help='Policy TOML (default: user config, then beside script)')
     parser.add_argument('--ignore', action='append', default=[], metavar='GLOB', help='Add an ignore pattern')
     parser.add_argument('--suspend-media', nargs='?', const='*', action='append', default=[], metavar='GLOB',
@@ -875,16 +968,21 @@ def main():
     policy.ignore.extend(args.ignore)
     policy.suspend_media.extend(args.suspend_media)
     policy.worker_exceptions |= args.worker_exceptions
+    policy.omarchy = args.omarchy
     if args.action == 'list':
         try:
             playing = media_snapshot() if policy.needs_media else set()
         except RuntimeError as error:
             print(error, file=sys.stderr)
             playing = None
+        vetoes = inhibitor_vetoes(policy)
+        print('Keep-awake requests: ' + ('overridden' if vetoes is None else
+              'Stay Awake or unknown state keeps every app running' if vetoes == KEEP_ALL else
+              'respected' + (f' ({", ".join(vetoes)})' if vetoes else '')))
         print('PID\tDISPLAY\tAPP\tPROCESSES\tIDLE DECISION')
         skipped = []
         for root, members, source in app_families(process_snapshot(), policy, skipped=skipped):
-            reason = exemption(root, members, policy, playing)
+            reason = 'Stay Awake' if vetoes == KEEP_ALL else exemption(root, members, policy, playing, vetoes=vetoes)
             print(f'{root.pid}\t{root.scope}\t{Path(root.exe).name}\t{len(members)}\t'
                   f'{"keep: " + reason if reason else "suspend"} ({source})')
         for proc in skipped:
@@ -901,7 +999,7 @@ def main():
         if result == 0:
             try:
                 playing = media_snapshot() if policy.needs_media else set()
-                gaming_apply(policy, playing, display, args.omarchy)
+                gaming_apply(policy, playing, display)
             except BaseException:
                 app_signal('SIGCONT', display)
                 raise

@@ -8,6 +8,13 @@ icon_style = "banner"
 # Watching uses this many idle minutes. CLI --minutes overrides it.
 idle_minutes = 15
 
+# false (default): only keyboard and mouse input count, so apps that ask to keep
+# the screen awake (a video's wake lock, Omarchy's Stay Awake) are still paused.
+# true: compositor idle inhibitors pause the countdown, and on Omarchy, Stay Awake
+# keeps every app running and an app holding a keep-awake request keeps its family
+# running. Neither setting reliably protects calls: add call apps to ignore.
+respect_inhibitors = false
+
 # Gaming is opt-in. Only windowless members of the suspend list can qualify.
 # Example: gaming = ["slack", "discord*"]. Browsers stay running.
 gaming = []
@@ -34,7 +41,9 @@ detect_electron = true
 
 # Always keep these app families running, including in gaming mode.
 # Matching any member protects the entire family. Example: ["code", "slack"].
-ignore = ["1password*", "bitwarden*"]
+# Add "1password*" or "bitwarden*" if background jobs use their SSH agent or CLI
+# while you are away; otherwise they resume with your next keypress.
+ignore = []
 
 # Playing media protects every app by default. Override for named app roots,
 # e.g. ["chromium", "chrome", "discord*"], or ["*"] to suspend even with media.

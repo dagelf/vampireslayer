@@ -33,7 +33,8 @@ def settings():
     minutes = data.get('idle_minutes', 15)
     return dict(iconStyle=style if isinstance(style, str) and style in ICON_STYLES else 'banner',
                 idleMinutes=minutes if type(minutes) is int and 1 <= minutes <= 71582 else 15,
-                gamingConfigured=bool(data.get('gaming')))
+                gamingConfigured=bool(data.get('gaming')),
+                respectInhibitors=data.get('respect_inhibitors') is True)
 
 
 def icon_style():

@@ -117,42 +117,82 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(sockets.resolve(10), ':9')
             snap.assert_called_once()
 
-    def test_chrome_without_environment_and_legacy_password_managers(self):
+    def test_chrome_without_environment_and_password_managers_follow_policy(self):
         policy = app.load_policy()
         chrome = app.Process(10, 1, 1, ('chrome --profile=local',), '/opt/chrome', '')
         with mock.patch.object(desktop.DesktopSockets, 'resolve', return_value='wayland:/tmp/test'):
             families = app.app_families({10: chrome}, policy, 'wayland:/tmp/test')
             self.assertEqual(families[0][2], 'list via socket')
-        policy.ignore.clear()
+        # No hardcoded exemption: password managers pause unless the user ignores them.
         for name in ('1Password', 'bitwarden', '1password-agent'):
             helper = app.Process(11, 10, 2, (name,), '/opt/' + name, '')
-            self.assertEqual(app.exemption(chrome, [chrome, helper], policy, set()), 'password manager')
+            self.assertIsNone(app.exemption(chrome, [chrome, helper], policy, set()))
+        policy.ignore = ['1password*', 'bitwarden*']
+        for name in ('1Password', 'bitwarden', '1password-agent'):
+            helper = app.Process(11, 10, 2, (name,), '/opt/' + name, '')
+            self.assertEqual(app.exemption(chrome, [chrome, helper], policy, set()), 'ignored')
 
-    def test_omarchy_permission_and_invalid_status(self):
-        state = dict(enabled=True, stayAwake=False, appInhibitors=[])
-        with mock.patch.object(subprocess, 'check_output') as query:
-            for changes, expected in [({}, True), ({'stayAwake': True}, False),
-                                      ({'enabled': False}, False), ({'appInhibitors': [{}]}, False),
-                                      ({'stayAwakeStateLoaded': False}, False)]:
-                query.return_value = json.dumps(state | changes)
-                self.assertEqual(desktop.idle_allowed(), expected)
-            for bad in ('{}', 'broken'):
-                query.return_value = bad
+    def test_omarchy_status_target_fallback_and_invalid_status(self):
+        state = json.dumps(dict(enabled=True, stayAwake=False, appInhibitors=[]))
+        missing = subprocess.CalledProcessError(1, 'omarchy-shell')
+        with mock.patch.object(subprocess, 'check_output', return_value=state) as query:
+            self.assertEqual(desktop.omarchy_idle_status()['stayAwake'], False)
+            self.assertEqual(query.call_args.args[0], ['omarchy-shell', 'idle', 'status'])
+        with mock.patch.object(subprocess, 'check_output', side_effect=[missing, state]) as query:
+            desktop.omarchy_idle_status()
+            self.assertEqual(query.call_args.args[0], ['omarchy-shell', 'omarchy.idle', 'status'])
+        with mock.patch.object(subprocess, 'check_output', side_effect=[missing, missing]):
+            with self.assertRaises(RuntimeError):
+                desktop.omarchy_idle_status()
+        for bad in ('{}', 'broken', '{"stayAwake": 1, "appInhibitors": []}'):
+            with mock.patch.object(subprocess, 'check_output', return_value=bad):
                 with self.assertRaises(RuntimeError):
-                    desktop.idle_allowed()
+                    desktop.omarchy_idle_status()
 
-    def test_inhibitor_before_during_and_after_idle(self):
-        now, sent = [0], []
-        idle = app.CompositorIdle(60, send=sent.append, clock=lambda: now[0])
-        idle.guard = mock.Mock(side_effect=[False, True, False, True])
+    def test_inhibitor_names_map_to_app_families(self):
+        chrome = app.Process(10, 1, 1, ('/opt/google/chrome/chrome',), '/opt/google/chrome/chrome', '')
+        firefox = app.Process(20, 1, 1, ('firefox',), '/usr/lib/firefox/firefox', '')
+        tool = app.Process(30, 1, 1, ('/usr/bin/slack',), '/usr/bin/slack', '')
+        self.assertTrue(desktop.inhibitor_matches('/opt/google/chrome/google-chrome', [chrome]))
+        self.assertTrue(desktop.inhibitor_matches('Firefox', [firefox]))
+        self.assertTrue(desktop.inhibitor_matches('org.mozilla.firefox', [firefox]))
+        self.assertFalse(desktop.inhibitor_matches('Firefox', [chrome]))
+        # A shared bin directory is not evidence of the same app.
+        self.assertFalse(desktop.inhibitor_matches('/usr/bin/mpv', [tool]))
+        self.assertEqual(desktop.inhibitor_apps(dict(appInhibitors=[{'app': ' x '}, {}, 'y', 3])), ['x', 'y'])
+
+    def test_inhibitor_policy_is_read_once_per_decision(self):
+        policy = app.load_policy()
+        self.assertFalse(policy.respect_inhibitors)
+        policy.omarchy = True
+        chrome = app.Process(10, 1, 1, ('chrome',), '/opt/google/chrome/chrome', ':1')
+        slack = app.Process(20, 1, 1, ('slack',), '/opt/slack/slack', ':1')
+        with mock.patch.object(app, 'omarchy_idle_status') as status:
+            self.assertIsNone(app.inhibitor_vetoes(policy))  # Overridden by default: no query.
+            status.assert_not_called()
+            policy.respect_inhibitors = True
+            status.return_value = dict(stayAwake=False, appInhibitors=[
+                {'app': '/opt/google/chrome/google-chrome', 'reason': 'Video Wake Lock'}])
+            vetoes = app.inhibitor_vetoes(policy)
+            self.assertEqual(app.exemption(chrome, [chrome], policy, set(), vetoes=vetoes), 'keeping screen awake')
+            self.assertIsNone(app.exemption(slack, [slack], policy, set(), vetoes=vetoes))
+            status.return_value = dict(stayAwake=True, appInhibitors=[])
+            self.assertEqual(app.inhibitor_vetoes(policy), app.KEEP_ALL)
+            status.side_effect = RuntimeError('Omarchy idle status unavailable')
+            self.assertEqual(app.inhibitor_vetoes(policy), app.KEEP_ALL)
+            self.assertEqual(status.call_count, 3)
+
+    def test_compositor_idle_has_no_recheck_timer(self):
+        sent = []
+        idle = app.CompositorIdle(60, send=sent.append, clock=lambda: 0)
         self.assertIsNone(idle.timeout())
         idle.inactive = True
-        for step, count in enumerate((0, 1, 2, 3)):
-            now[0] = step * 2
-            idle.expire()
-            self.assertEqual(len(sent), count)
+        self.assertEqual(idle.timeout(), 0)
+        idle.expire()
+        self.assertIsNone(idle.timeout())  # Paused: nothing to wake up for.
+        idle.media_changed()
         idle.activity()
-        self.assertEqual(sent, ['SIGSTOP', 'SIGCONT'] * 2)
+        self.assertEqual(sent, ['SIGSTOP', 'SIGSTOP', 'SIGCONT'])
         self.assertIsNone(idle.timeout())
 
     def test_gaming_only_selects_windowless_opt_ins(self):
@@ -170,16 +210,15 @@ class DesktopTests(unittest.TestCase):
                 app.gaming_apply(policy, set(), ':1')
             send.assert_not_called()
 
-    def test_gaming_rechecks_permissions_without_repeated_process_scans(self):
+    def test_gaming_skips_unchanged_window_and_media_state(self):
         policy = app.load_policy()
         policy.gaming = ['slack']
         with mock.patch.object(app, 'app_signal') as send, \
-             mock.patch.object(app, 'idle_allowed', side_effect=[True, True, False, True]), \
              mock.patch.object(app, 'mapped_clients', side_effect=[set(), set(), {123}]):
             state = None
-            for _ in range(4):
-                state = app.gaming_apply(policy, set(), ':1', True, state)
-            self.assertEqual([call.args[0] for call in send.call_args_list], ['SIGSTOP', 'SIGCONT', 'SIGSTOP'])
+            for _ in range(3):
+                state = app.gaming_apply(policy, set(), ':1', state)
+            self.assertEqual([call.args[0] for call in send.call_args_list], ['SIGSTOP', 'SIGSTOP'])
             self.assertEqual(send.call_args.kwargs['windows'], {123})
 
     def test_hyprland_keeps_mapped_windows_on_all_workspaces(self):
