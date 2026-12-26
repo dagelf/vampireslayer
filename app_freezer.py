@@ -1,4 +1,9 @@
-"""Freeze only dedicated app scopes created by vampireslayer-launch."""
+"""Freeze an app's systemd scope, so every process stops in one step.
+
+Dedicated scopes from vampireslayer-launch always freeze as a unit. Ordinary
+app scopes (uwsm's app-*.scope, or one an app made itself) freeze only when
+everything inside belongs to the app; otherwise the caller stops processes.
+"""
 import os
 from pathlib import Path
 import re
@@ -7,10 +12,20 @@ import sys
 
 CGROUP = Path('/sys/fs/cgroup')
 PROC = Path('/proc')
-SCOPE = re.compile(r'app-vampireslayer-[0-9a-f-]{36}\.scope|firefox-browser\.scope')
+DEDICATED = re.compile(r'app-vampireslayer-[0-9a-f-]{36}\.scope|firefox-browser\.scope')
+APP_SCOPE = re.compile(r'app-[A-Za-z0-9_.:@\\-]+\.scope')
+APP_SLICE = re.compile(r'app(-[A-Za-z0-9_.:@\\-]+)?\.slice')
+SCOPE = re.compile(f'{DEDICATED.pattern}|{APP_SCOPE.pattern}')
 
 
 def app_scope(pid):
+    """(path, unit) of the dedicated launch scope holding pid, or None."""
+    found = scope_of(pid)
+    return found[:2] if found and found[2] else None
+
+
+def scope_of(pid):
+    """(path, unit, dedicated) for pid's app scope, or None."""
     try:
         group = next(line[3:] for line in (PROC / str(pid) / 'cgroup').read_text().splitlines()
                      if line.startswith('0::'))
@@ -21,22 +36,57 @@ def app_scope(pid):
     if f'user@{os.getuid()}.service' not in parts:
         return None
     for index, part in enumerate(parts):
-        if SCOPE.fullmatch(part):
-            return CGROUP.joinpath(*parts[1:index+1]), part
+        if DEDICATED.fullmatch(part):
+            return CGROUP.joinpath(*parts[1:index+1]), part, True
+    # An ordinary app scope must be the leaf, directly in an app slice.
+    if len(parts) >= 2 and APP_SCOPE.fullmatch(parts[-1]) and APP_SLICE.fullmatch(parts[-2]) \
+            and 'app.slice' in parts:
+        return CGROUP.joinpath(*parts[1:]), parts[-1], False
     return None
 
 
-def freeze_family(root_pid, pids, freeze, claim=None):
-    """Return True for a managed scope, including when freezing is refused.
+def parent_and_exe(pid):
+    proc = PROC / str(pid)
+    if proc.stat().st_uid != os.getuid():
+        raise PermissionError(pid)
+    ppid = int((proc / 'stat').read_text().rsplit(')', 1)[1].split()[1])
+    try:
+        exe = os.readlink(proc / 'exe').removesuffix(' (deleted)')
+    except OSError:
+        exe = ''
+    return ppid, exe
 
-    A managed app must never silently fall back to per-PID SIGSTOP. Membership
-    checks prevent a scope containing another app/ignored family being frozen.
-    New children inherit the scope and participate in the kernel freeze.
-    """
-    scope = app_scope(root_pid)
-    if scope is None:
+
+def app_dir(pid):
+    try:
+        return os.path.dirname(parent_and_exe(pid)[1]) or None
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def reaper(pid):
+    """PID 1 or the user's systemd, which adopts orphaned helpers."""
+    if pid <= 1:
+        return True
+    try:
+        return (PROC / str(pid) / 'comm').read_text().strip() == 'systemd'
+    except OSError:
         return False
-    path, unit = scope
+
+
+def freeze_family(root_pid, pids, freeze, claim=None):
+    """True when the scope decision is final: frozen, or refused for a
+    dedicated scope, which must never fall back to per-PID SIGSTOP. False
+    when the caller should stop processes one by one.
+
+    Membership checks prevent a scope containing another app/ignored family
+    being frozen. New children inherit the scope and freeze with it.
+    """
+    found = scope_of(root_pid)
+    if found is None:
+        return False
+    path, unit, dedicated = found
+    scope = (path, unit)
     attempted = False
     try:
         if freeze:
@@ -49,23 +99,32 @@ def freeze_family(root_pid, pids, freeze, claim=None):
             def belongs(pid):
                 seen = set()
                 while pid not in known:
-                    if pid in seen or app_scope(pid) != scope:
+                    if pid in seen or (scope_of(pid) or (None, None))[:2] != scope:
                         return False
                     seen.add(pid)
                     try:
-                        proc = PROC / str(pid)
-                        if proc.stat().st_uid != os.getuid():
-                            return False
-                        pid = int((proc / 'stat').read_text().rsplit(')', 1)[1].split()[1])
+                        parent, exe = parent_and_exe(pid)
                     except (OSError, ValueError, IndexError):
                         return False
+                    # A helper the app orphaned (a crash reporter) stays in
+                    # its scope and is recognised by living beside the app.
+                    if reaper(parent):
+                        if dedicated or not exe or os.path.dirname(exe) != app_dir(root_pid):
+                            return False
+                        break
+                    pid = parent
                 known.update(seen)
                 return True
             if not actual or root_pid not in actual or not all(belongs(pid) for pid in actual):
+                if not dedicated:
+                    return False
                 print(f'Keeping {unit} running: scope contains processes outside this app family',
                       file=sys.stderr)
                 freeze = False
-            elif any(app_scope(pid) != scope and (PROC / str(pid)).exists() for pid in pids):
+            elif any((scope_of(pid) or (None, None))[:2] != scope and (PROC / str(pid)).exists()
+                     for pid in pids):
+                if not dedicated:
+                    return False
                 print(f'Keeping {unit} running: app family spans scopes', file=sys.stderr)
                 freeze = False
         # The journal handles releasing any earlier freeze on refusal. Never

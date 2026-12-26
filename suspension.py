@@ -82,7 +82,7 @@ class Journal:
             self.records[key] = dict(display=display, **record)
             self.save()
 
-    def prepare(self, proc, display):
+    def prepare(self, proc, display, app=''):
         """Record a pending stop without writing; commit() before signalling.
 
         Returns the record key, or None when the target is gone, reused, or was
@@ -98,7 +98,7 @@ class Journal:
             return None
         self.keep.add(key)
         if key not in self.records:
-            self.records[key] = dict(display=display, pid=proc.pid, started=started)
+            self.records[key] = dict(display=display, pid=proc.pid, started=started, app=app)
             self.dirty = True
         return key
 
@@ -106,8 +106,8 @@ class Journal:
         if self.records.pop(key, None) is not None:
             self.dirty = True
 
-    def stop(self, proc, fd, display):
-        key = self.prepare(proc, display)
+    def stop(self, proc, fd, display, app=''):
+        key = self.prepare(proc, display, app)
         if key is None:
             return
         self.commit()
@@ -118,19 +118,23 @@ class Journal:
             self.commit()
             raise
 
-    def claim_scope(self, path, display):
+    def claim_scope(self, path, display, app=''):
         inode = path.stat().st_ino
         key = f'scope:{path}:{inode}'
         if (path / 'cgroup.freeze').read_text().strip() != '0':
             if key in self.records:
                 self.keep.add(key)
             return False
-        self.track(key, display, scope=str(path), inode=inode)
+        self.track(key, display, scope=str(path), inode=inode, app=app)
         return True
+
+    def paused_apps(self):
+        return {record.get('app') or '?' for record in self.records.values()}
 
     def reconcile(self, display):
         errors = []
         changed = False
+        resumed = set()
         for key, record in list(self.records.items()):
             if key in self.keep or (display is not None and record['display'] != display):
                 continue
@@ -141,10 +145,15 @@ class Journal:
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
                 errors.append(f'{key}: {error}')
                 continue
+            resumed.add(record.get('app') or '?')
             del self.records[key]
             changed = True
         if changed:
             self.save()
+        # Only apps with nothing left paused count as resumed.
+        resumed -= self.paused_apps()
+        if resumed:
+            print('Resumed: ' + ', '.join(sorted(resumed)), flush=True)
         if errors:
             raise RuntimeError('Could not resume ' + ', '.join(errors))
 
@@ -186,24 +195,34 @@ def quiet_not_responding(directory, paused, hide):
     user's setting. The saved setting survives crashes; any later
     transition with nothing paused restores it."""
     saved = directory / 'anr.json'
+    instance = os.environ.get('HYPRLAND_INSTANCE_SIGNATURE', '')
+    try:
+        record = json.loads(saved.read_text())
+        if not isinstance(record, dict):
+            raise ValueError
+    except FileNotFoundError:
+        record = None
+    except (OSError, ValueError):
+        record = {}  # Unreadable: nothing trustworthy to restore.
+    if record is not None and record.get('instance') != instance:
+        # A Hyprland session that has ended took its runtime setting with it.
+        saved.unlink(missing_ok=True)
+        record = None
     if paused:
-        if not hide or saved.exists():
+        if not hide or record is not None:
             return
         enabled = anr_dialog()
         if enabled is None:
             return
         with tempfile.NamedTemporaryFile(mode='w', dir=directory, delete=False) as file:
-            json.dump(dict(enabled=enabled), file)
+            json.dump(dict(enabled=enabled, instance=instance), file)
         os.replace(file.name, saved)
         if enabled:
             set_anr_dialog(False)
-    elif saved.exists():
-        try:
-            enabled = json.loads(saved.read_text()).get('enabled')
-        except (OSError, ValueError, AttributeError):
-            enabled = None
-        if enabled is True and not set_anr_dialog(True) and anr_dialog() is not None:
-            return  # Hyprland is up but refused: keep the record to retry.
+    elif record is not None:
+        # Keep the saved setting until it is really back, to retry later.
+        if record.get('enabled') is True and not set_anr_dialog(True):
+            return
         saved.unlink(missing_ok=True)
 
 

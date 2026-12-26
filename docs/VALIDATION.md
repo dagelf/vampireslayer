@@ -1,5 +1,38 @@
 # Validation
 
+## 1.4.0 — app on screen protected, Gaming redesigned (2026-12-26)
+
+Live on Omarchy 4.6.1, Hyprland 0.57.2, with the Gaming loop
+(`gaming-run`, `gaming_seconds = 5`) and a test policy matching only a
+renamed copy of foot, so no other app could be touched. Two copies on a hidden
+special workspace: one started by Hyprland (in Hyprland's own service cgroup,
+so stopped process by process) and one through `uwsm app` (alone in
+`app-Hyprland-vstestapp-*.scope`, so frozen as a scope).
+
+| Time | Expected | Observed |
+| --- | --- | --- |
+| 2 s | Off screen under 5 s: running | Both running, dialog on |
+| 7 s | Both paused | Process `T`, scope `cgroup.freeze` 1, dialog off |
+| 8 s | Workspace shown: resumed | Both running, dialog on |
+| +2 s hidden | Running | Both running |
+| +6 s hidden | Paused again | Process `T`, scope frozen, dialog off |
+| Stop | Everything resumed | Both running, dialog on |
+
+`background-suspend list` against the real desktop reported Chrome and Firefox
+as `keep: on screen`: both had windows on the shown scratchpad workspace.
+
+The suite (86 tests, 4 opt-in skips) passes with `/usr/bin/python3`. New
+tests cover visibility in Watching and Gaming, Gaming deadlines and its
+event-only loop, `gaming_ignore`, an unknown screen pausing nothing, input
+abandoning a pause before and after discovery, children forked after the scan,
+Chromium helpers never becoming roots, ordinary app scopes freezing only when
+the app is alone in them (orphaned helpers beside the binary included), the
+dialog record surviving a refused restore and being dropped for another
+Hyprland session, and the obsolete `gaming` key.
+
+Not verified live: Watching's visibility check during a real idle period, and
+abandoning a pause on real input. Both are covered by unit tests.
+
 ## 1.3.2 — hide Hyprland's "not responding" dialog while paused (2026-12-26)
 
 Checked on Omarchy 4.6.1 with Hyprland 0.57.2 (Lua config), using a throwaway
@@ -18,8 +51,9 @@ the dialog off keeping it off, the setting off, no Hyprland, and restoring after
 a run that died while apps were paused. The fixtures drop
 `HYPRLAND_INSTANCE_SIGNATURE` so tests never change the live compositor.
 
-`IsolatedBusTests` and `IsolatedMutterTests` fail here with and without this
-change: their fake players import `dbus`, and `python-dbus` is not installed.
+Correction: `IsolatedBusTests` and `IsolatedMutterTests` failed only because
+they were run with a separate Python 3.15 first on `PATH`, which lacks `dbus`.
+With `/usr/bin/python3`, the interpreter the plugin uses, they pass.
 
 ## 1.3.1 — Omarchy 4.x IPC, overridable inhibitors, no polling (2026-12-26)
 

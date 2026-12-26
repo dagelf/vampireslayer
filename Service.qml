@@ -11,7 +11,9 @@ Item {
     property string iconStyle: "banner"
     property string activeState: "unknown"
     property int idleMinutes: 15
-    property bool gamingConfigured: false
+    property int gamingSeconds: 30
+    property var gamingIgnore: []
+    property bool protectVisible: true
     property bool respectInhibitors: false
     property bool started: false
     property string error: ""
@@ -44,7 +46,9 @@ Item {
             iconStyle = typeof state.iconStyle === "string" ? state.iconStyle : "banner";
             activeState = state.activeState;
             idleMinutes = state.idleMinutes || 15;
-            gamingConfigured = state.gamingConfigured === true;
+            gamingSeconds = typeof state.gamingSeconds === "number" ? state.gamingSeconds : 30;
+            gamingIgnore = Array.isArray(state.gamingIgnore) ? state.gamingIgnore : [];
+            protectVisible = state.protectVisible !== false;
             respectInhibitors = state.respectInhibitors === true;
             if (!initialized) error = "";
             initialized = true;
@@ -94,7 +98,7 @@ Item {
         function watching(): string { return root.setMode("watching"); }
         function suspended(): string { return root.setMode("suspended"); }
         function edit(): void { root.editConfig(); }
-        function status(): string { return JSON.stringify({mode: root.mode, iconStyle: root.iconStyle, activeState: root.activeState, idleMinutes: root.idleMinutes, gamingConfigured: root.gamingConfigured, respectInhibitors: root.respectInhibitors, busy: root.busy, error: root.error}); }
+        function status(): string { return JSON.stringify({mode: root.mode, iconStyle: root.iconStyle, activeState: root.activeState, idleMinutes: root.idleMinutes, gamingSeconds: root.gamingSeconds, gamingIgnore: root.gamingIgnore, protectVisible: root.protectVisible, respectInhibitors: root.respectInhibitors, busy: root.busy, error: root.error}); }
     }
     Component.onDestruction: Quickshell.execDetached(["systemctl", "--user", "stop", "vampireslayer.service"])
 }

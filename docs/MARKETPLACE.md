@@ -26,7 +26,8 @@ while watching media. Detected audio/video keeps playing by default, and allowed
 apps on your ignore list continue running.
 
 Click the vampire to cycle Slayer watching, Gaming mode, and Slayer suspended.
-Gaming pauses selected windowless apps. Double-click opens
+Watching never pauses the app on screen. Gaming pauses apps you have not looked
+at for 30 seconds, even while you play, and keeps Discord running. Double-click opens
 your TOML in the default editor. Monochrome pixel glyphs by default, optional color,
 and documented Hyprland hotkeys through Omarchy IPC. Brought to you by dagelf.
 

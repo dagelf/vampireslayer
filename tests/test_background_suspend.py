@@ -42,7 +42,7 @@ from pathlib import Path
 from test_background_suspend import app
 display = os.environ['DISPLAY']
 send = app.app_signal
-app.app_signal = lambda name, scope=None, playing=None, policy=None, worker_watch=None: send(name, display, playing, policy, worker_watch)
+app.app_signal = lambda name, scope=None, playing=None, policy=None, worker_watch=None, **kwargs: send(name, display, playing, policy, worker_watch, **kwargs)
 app.displays = lambda: {display: (1, 1)}
 popen = app.subprocess.Popen
 def start(command, **kwargs):

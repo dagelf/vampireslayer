@@ -5,8 +5,14 @@
 # the optional colorIcons setting is controlled through Omarchy's bar settings.
 icon_style = "banner"
 
-# Watching uses this many idle minutes. CLI --minutes overrides it.
+# Watching: pause apps after this many minutes without keyboard or mouse input.
+# CLI --minutes overrides it.
 idle_minutes = 15
+
+# true (default): Watching never pauses an app with a window you can see, on a
+# workspace shown on any monitor (special workspaces and pinned windows too).
+# false: pause everything eligible, including the app on screen.
+protect_visible = true
 
 # false (default): only keyboard and mouse input count, so apps that ask to keep
 # the screen awake (a video's wake lock, Omarchy's Stay Awake) are still paused.
@@ -21,9 +27,18 @@ respect_inhibitors = false
 # false: leave the dialog alone.
 hide_not_responding = true
 
-# Gaming is opt-in. Only windowless members of the suspend list can qualify.
-# Example: gaming = ["slack", "discord*"]. Browsers stay running.
-gaming = []
+# Gaming: pause every eligible app, browsers included, once none of its windows
+# has been on screen for gaming_seconds, even while you are playing. Switching
+# to a paused app's workspace resumes it at once. A paused browser opens links
+# only after you switch to it.
+gaming_seconds = 30
+# Apps Gaming always leaves running, as executable globs. Discord stays up for
+# voice chat and for games that report your status to it. ignore applies too.
+gaming_ignore = ["discord*", "vesktop"]
+
+# true: log every app kept running, and why. Paused and resumed apps are always
+# logged. Read with: journalctl --user -u vampireslayer -f
+debug = false
 
 # Executable basenames, case-insensitive shell globs. Entire process families
 # follow their root. Missing display information is checked against live sockets.

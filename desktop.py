@@ -156,6 +156,47 @@ def x11_clients():
     return owners
 
 
+def hyprctl_json(what):
+    return json.loads(subprocess.check_output(['hyprctl', '-j', what], timeout=2))
+
+
+def visible_clients():
+    """PIDs owning a window you can see now: on a workspace shown on any
+    monitor (special workspaces too) or pinned. None when unknown."""
+    try:
+        if not os.environ.get('WAYLAND_DISPLAY'):
+            return x11_clients()  # Unmapped X windows are on other desktops.
+        if not os.environ.get('HYPRLAND_INSTANCE_SIGNATURE'):
+            return None
+        monitors, rows = hyprctl_json('monitors'), hyprctl_json('clients')
+        if not isinstance(monitors, list) or not isinstance(rows, list):
+            return None
+        shown = set()
+        for monitor in monitors:
+            if not isinstance(monitor, dict):
+                return None
+            for key in ('activeWorkspace', 'specialWorkspace'):
+                workspace = monitor.get(key)
+                if isinstance(workspace, dict) and workspace.get('name'):
+                    shown.add(workspace['name'])
+        owners = set()
+        for row in rows:
+            if not isinstance(row, dict):
+                return None
+            if row.get('mapped') is False or row.get('hidden') is True:
+                continue
+            workspace = row.get('workspace')
+            name = workspace.get('name') if isinstance(workspace, dict) else None
+            if row.get('pinned') is True or name in shown:
+                pid = row.get('pid')
+                if type(pid) is not int or pid <= 0:
+                    return None
+                owners.add(pid)
+        return owners
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return None
+
+
 def mapped_clients():
     """Protect all workspaces. Missing or ambiguous window ownership vetoes Gaming."""
     try:

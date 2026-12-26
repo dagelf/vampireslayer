@@ -12,9 +12,11 @@ BarWidget {
         : mode === "gaming" ? "Gaming mode" : mode === "watching" ? "Slayer watching" : "Slayer suspended"
     readonly property string operation: !service || !service.initialized ? "Waiting for the service."
         : mode === "failed" ? "Check the user journal. Click to retry Watching."
-        : mode === "gaming" ? (service.gamingConfigured ? "Only selected windowless apps can pause."
-            : "No apps selected. Set gaming in the TOML.")
-        : mode === "watching" ? "Pause eligible apps after " + service.idleMinutes + " min without input."
+        : mode === "gaming" ? "Pause apps off screen for " + service.gamingSeconds + " s, even while you play."
+            + "\nSwitching to a paused app resumes it."
+            + (service.gamingIgnore.length ? "\nAlways running: " + service.gamingIgnore.join(", ") : "")
+        : mode === "watching" ? "Pause apps after " + service.idleMinutes + " min without input."
+            + (service.protectVisible ? "\nApps on screen keep running." : "")
             + (service.respectInhibitors ? "\nKeep-awake requests and Stay Awake are respected."
                 : "\nApp keep-awake requests are overridden.")
         : "Automatic suspension is off."

@@ -31,9 +31,13 @@ def settings():
         data = {}
     style = data.get('icon_style')
     minutes = data.get('idle_minutes', 15)
+    seconds = data.get('gaming_seconds', 30)
+    keep = data.get('gaming_ignore', ['discord*', 'vesktop'])
     return dict(iconStyle=style if isinstance(style, str) and style in ICON_STYLES else 'banner',
                 idleMinutes=minutes if type(minutes) is int and 1 <= minutes <= 71582 else 15,
-                gamingConfigured=bool(data.get('gaming')),
+                gamingSeconds=seconds if type(seconds) is int and 0 <= seconds <= 86400 else 30,
+                gamingIgnore=[p for p in keep if isinstance(p, str)] if isinstance(keep, list) else [],
+                protectVisible=data.get('protect_visible', True) is not False,
                 respectInhibitors=data.get('respect_inhibitors') is True)
 
 

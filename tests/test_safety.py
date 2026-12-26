@@ -67,6 +67,22 @@ class NotRespondingTests(unittest.TestCase):
         self.cycle(True)
         self.assertFalse(any(self.directory.glob('vampireslayer-*/anr.json')))
 
+    def test_failed_restore_is_retried_and_old_sessions_are_dropped(self):
+        self.cycle(True)
+        saved = next(self.directory.glob('vampireslayer-*/anr.json'))
+        with mock.patch.object(suspension, 'set_anr_dialog', return_value=False):
+            self.cycle(False)
+        self.assertTrue(saved.exists())  # Hyprland did not take it: keep for later.
+        self.cycle(False)
+        self.assertEqual(self.option, {'bool': True})
+        self.assertFalse(saved.exists())
+        # A record from another Hyprland session is dropped, not applied here.
+        self.option = {'bool': False}
+        saved.write_text(json.dumps({'enabled': True, 'instance': 'ended-session'}))
+        self.cycle(False)
+        self.assertEqual(self.option, {'bool': False})
+        self.assertFalse(saved.exists())
+
     def test_restored_after_a_crash(self):
         code = ('import os, sys, suspension\n'
                 'suspension.hyprctl = lambda *a: \'{"bool": true}\' if a[0] == "-j" else "ok"\n'
@@ -79,7 +95,7 @@ class NotRespondingTests(unittest.TestCase):
         subprocess.run([sys.executable, '-B', '-c', code],
                        cwd=Path(suspension.__file__).parent)
         saved = next(self.directory.glob('vampireslayer-*/anr.json'))
-        self.assertEqual(json.loads(saved.read_text()), {'enabled': True})
+        self.assertEqual(json.loads(saved.read_text()), {'enabled': True, 'instance': ''})
         self.option = {'bool': False}  # As the crashed run left it.
         with mock.patch.object(suspension, 'release'):
             app.app_signal('SIGCONT')
@@ -267,31 +283,134 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(sent, ['SIGSTOP', 'SIGSTOP', 'SIGCONT'])
         self.assertIsNone(idle.timeout())
 
-    def test_gaming_only_selects_windowless_opt_ins(self):
+    def test_gaming_and_watching_exemptions(self):
         policy = app.load_policy()
         slack = app.Process(10, 1, 1, ('slack',), '/opt/slack', ':1')
         child = app.Process(11, 10, 2, ('helper',), '/opt/helper', '')
-        self.assertIsNotNone(app.exemption(slack, [slack], policy, set(), set()))
-        policy.gaming = ['*']
-        self.assertIsNone(app.exemption(slack, [slack, child], policy, set(), set()))
-        self.assertEqual(app.exemption(slack, [slack, child], policy, set(), {11}), 'mapped window')
-        chrome = app.Process(12, 1, 1, ('chrome',), '/opt/chrome', ':1')
-        self.assertIsNotNone(app.exemption(chrome, [chrome], policy, set(), set()))
-        with mock.patch.object(app, 'mapped_clients', return_value=None), mock.patch.object(app, 'app_signal') as send:
-            with self.assertRaises(RuntimeError):
-                app.gaming_apply(policy, set(), ':1')
-            send.assert_not_called()
+        discord = app.Process(12, 1, 1, ('discord',), '/opt/discord/Discord', ':1')
+        chrome = app.Process(13, 1, 1, ('chrome',), '/opt/chrome', ':1')
+        gaming = app.View(gaming=True, visible=set())
+        self.assertIsNone(app.exemption(slack, [slack, child], policy, set(), gaming))
+        self.assertIsNone(app.exemption(chrome, [chrome], policy, set(), gaming))
+        self.assertEqual(app.exemption(discord, [discord], policy, set(), gaming), 'in gaming_ignore')
+        gaming.visible = {11}
+        self.assertEqual(app.exemption(slack, [slack, child], policy, set(), gaming), 'on screen')
+        # Watching: gaming_ignore does not apply; a visible window protects.
+        self.assertIsNone(app.exemption(discord, [discord], policy, set(), app.View(visible=set())))
+        self.assertEqual(app.exemption(slack, [slack, child], policy, set(), app.View(visible={10})),
+                         'on screen')
+        self.assertIsNone(app.exemption(slack, [slack, child], policy, set(), app.View()))
 
-    def test_gaming_skips_unchanged_window_and_media_state(self):
+    def test_watching_protects_the_app_on_screen(self):
+        display = f':visible-{os.getpid()}'
+        shown = fixtures.IdleTests.browser(self, display, name='slack')
+        hidden = fixtures.IdleTests.browser(self, display, name='slack')
         policy = app.load_policy()
-        policy.gaming = ['slack']
+        policy.suspend_media = ['*']
+        with mock.patch.object(app, 'own_display', return_value=True), \
+             mock.patch.object(app, 'visible_clients', return_value={shown[0]}):
+            app.app_signal('SIGSTOP', display, set(), policy)
+        fixtures.IdleTests.assert_state(self, shown, False)
+        fixtures.IdleTests.assert_state(self, hidden, True)
+        policy.protect_visible = False
+        app.app_signal('SIGSTOP', display, set(), policy)
+        fixtures.IdleTests.assert_state(self, shown + hidden, True)
+        app.app_signal('SIGCONT', display)
+        fixtures.IdleTests.assert_state(self, shown + hidden, False)
+
+    def test_input_during_a_pause_abandons_it(self):
+        display = f':abandon-{os.getpid()}'
+        pids = fixtures.IdleTests.browser(self, display, name='slack')
+        policy = app.load_policy()
+        policy.suspend_media = ['*']
+        policy.protect_visible = False
+        app.app_signal('SIGSTOP', display, set(), policy, interrupted=lambda: True)
+        fixtures.IdleTests.assert_state(self, pids, False)
+        answers = iter([False, True])  # Back after discovery, before signalling.
+        app.app_signal('SIGSTOP', display, set(), policy, interrupted=lambda: next(answers))
+        fixtures.IdleTests.assert_state(self, pids, False)
+
+    def test_late_children_are_stopped_too(self):
+        display = f':late-{os.getpid()}'
+        pids = fixtures.IdleTests.browser(self, display, name='slack')
+        policy = app.load_policy()
+        policy.suspend_media = ['*']
+        policy.protect_visible = False
+        snapshot = app.process_snapshot
+        calls = []
+
+        def hide_child():
+            # The first scan misses the child, as if it forked just after.
+            found = snapshot()
+            calls.append(None)
+            if len(calls) == 1:
+                found.pop(pids[1], None)
+            return found
+
+        with mock.patch.object(app, 'process_snapshot', side_effect=hide_child):
+            app.app_signal('SIGSTOP', display, set(), policy)
+        fixtures.IdleTests.assert_state(self, pids, True)
+        app.app_signal('SIGCONT', display)
+        fixtures.IdleTests.assert_state(self, pids, False)
+
+    def test_chromium_helpers_are_never_roots(self):
+        policy = app.load_policy()
+        renderer = app.Process(20, 1, 1, ('/opt/google/chrome/chrome', '--type=renderer'),
+                               '/opt/google/chrome/chrome', ':1')
+        main = app.Process(21, 1, 1, ('/opt/google/chrome/chrome',), '/opt/google/chrome/chrome', ':1')
+        with mock.patch.object(app, 'app_scope', return_value=None):
+            roots = [root.pid for root, _, _ in app.app_families({20: renderer, 21: main}, policy)]
+        self.assertEqual(roots, [21])
+
+    def test_gaming_skips_unchanged_screen_and_media(self):
+        policy = app.load_policy()
+        view = app.View(gaming=True)
         with mock.patch.object(app, 'app_signal') as send, \
-             mock.patch.object(app, 'mapped_clients', side_effect=[set(), set(), {123}]):
-            state = None
-            for _ in range(3):
-                state = app.gaming_apply(policy, set(), ':1', state)
-            self.assertEqual([call.args[0] for call in send.call_args_list], ['SIGSTOP', 'SIGSTOP'])
-            self.assertEqual(send.call_args.kwargs['windows'], {123})
+             mock.patch.object(app, 'visible_clients', side_effect=[set(), set(), {123}]):
+            app.gaming_apply(policy, set(), ':1', view, force=True)
+            app.gaming_apply(policy, set(), ':1', view)
+            app.gaming_apply(policy, set(), ':1', view)
+        self.assertEqual(send.call_count, 2)
+        self.assertEqual(send.call_args.kwargs['view'].visible, {123})
+
+    def test_visible_clients_follow_shown_workspaces(self):
+        env = {'HYPRLAND_INSTANCE_SIGNATURE': 'example', 'WAYLAND_DISPLAY': 'wayland-1'}
+        monitors = [{'activeWorkspace': {'id': 1, 'name': '1'},
+                     'specialWorkspace': {'id': 0, 'name': ''}},
+                    {'activeWorkspace': {'id': 3, 'name': '3'},
+                     'specialWorkspace': {'name': 'special:scratchpad'}}]
+        clients = [{'pid': 10, 'workspace': {'name': '1'}},
+                   {'pid': 11, 'workspace': {'name': '2'}},
+                   {'pid': 12, 'workspace': {'name': 'special:scratchpad'}},
+                   {'pid': 13, 'workspace': {'name': '2'}, 'pinned': True},
+                   {'pid': 14, 'workspace': {'name': '3'}, 'hidden': True},
+                   {'pid': 15, 'workspace': {'name': '3'}, 'mapped': False}]
+        with mock.patch.dict(os.environ, env), mock.patch.object(subprocess, 'check_output') as query:
+            query.side_effect = lambda args, timeout: json.dumps(monitors if args[-1] == 'monitors' else clients)
+            self.assertEqual(desktop.visible_clients(), {10, 12, 13})
+            query.side_effect = lambda args, timeout: '[{"workspace":{"name":"1"},"pid":-1}]' \
+                if args[-1] == 'clients' else json.dumps(monitors)
+            self.assertIsNone(desktop.visible_clients())
+        with mock.patch.dict(os.environ, {'WAYLAND_DISPLAY': 'wayland-1'}):
+            os.environ.pop('HYPRLAND_INSTANCE_SIGNATURE', None)
+            self.assertIsNone(desktop.visible_clients())
+
+    def test_new_settings_and_the_obsolete_gaming_list(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / 'policy.toml'
+            config.write_text('gaming = ["slack"]\n')
+            policy = app.load_policy(config)
+            self.assertEqual(policy.gaming_ignore, ['discord*', 'vesktop'])
+            self.assertEqual((policy.gaming_seconds, policy.protect_visible, policy.debug), (30, True, False))
+            config.write_text('gaming_ignore = []\ngaming_seconds = 0\nprotect_visible = false\ndebug = true\n')
+            policy = app.load_policy(config)
+            self.assertEqual((policy.gaming_ignore, policy.gaming_seconds, policy.protect_visible, policy.debug),
+                             ([], 0, False, True))
+            for text in ('gaming_seconds = -1', 'gaming_seconds = 1.5', 'protect_visible = 1',
+                         'gaming_ignore = "discord"'):
+                config.write_text(text)
+                with self.assertRaises(ValueError):
+                    app.load_policy(config)
 
     def test_hyprland_keeps_mapped_windows_on_all_workspaces(self):
         env = {'HYPRLAND_INSTANCE_SIGNATURE': 'example', 'WAYLAND_DISPLAY': 'wayland-1'}

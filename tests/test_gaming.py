@@ -1,4 +1,4 @@
-"""Gaming mode operates only on disposable browser-named fixture processes."""
+"""Gaming mode operates only on disposable fixture processes."""
 import os
 import socket
 import unittest
@@ -14,27 +14,79 @@ class GamingTests(unittest.TestCase):
     def setUp(self):
         self.display = f':gaming-{os.getpid()}'
         self.enterContext(mock.patch.object(app, 'gaming_display', return_value=self.display))
-        self.enterContext(mock.patch.object(app, 'mapped_clients', return_value=set()))
+        self.enterContext(mock.patch.object(app, 'visible_clients', return_value=set()))
         # Never subscribe to the real desktop's Hyprland events.
         self.enterContext(mock.patch.object(app, 'hyprland_events', return_value=None))
 
-    def test_no_media_immediate_suspend_then_exit_resumes(self):
-        display = self.display
-        pids = self.browser(display, name='slack')
+    def policy(self, seconds=0):
         policy = app.load_policy()
-        policy.gaming = ['slack']
+        policy.gaming_seconds = seconds
         policy.suspend_media = ['*']
+        return policy
+
+    def test_off_screen_apps_pause_then_resume_when_shown_and_on_exit(self):
+        slack = self.browser(self.display, name='slack')
+        discord = self.browser(self.display, name='discord')
+        chrome = self.browser(self.display, name='chrome')
+        policy = self.policy()
+        view = app.View(gaming=True, delay=0)
+        app.gaming_apply(policy, set(), self.display, view, force=True)
+        # Browsers are no longer special; gaming_ignore keeps Discord running.
+        self.assert_state(slack + chrome, True)
+        self.assert_state(discord, False)
+        with mock.patch.object(app, 'visible_clients', return_value={slack[1]}):
+            app.gaming_apply(policy, set(), self.display, view)
+        self.assert_state(slack, False)  # A window of the family came on screen.
+        self.assert_state(chrome, True)
+        app.app_signal('SIGCONT', self.display)
+        self.assert_state(chrome, False)
+
+    def test_nothing_to_wait_for_sleeps_without_a_timer(self):
+        pids = self.browser(self.display, name='slack')
 
         def pause():
             self.assert_state(pids, True)
             raise SystemExit(0)
 
-        # No media and no window events: one decision, then sleep without a timer.
+        # No media, no window events and nothing due: one decision, then sleep.
         with mock.patch.object(app.signal, 'pause', side_effect=pause) as waited:
             with self.assertRaises(SystemExit):
-                app.gaming_watch(policy)
+                app.gaming_watch(self.policy())
         waited.assert_called_once()
         self.assert_state(pids, False)
+
+    def test_hidden_app_waits_for_its_deadline(self):
+        root = app.Process(10, 1, 5, ('slack',), '/opt/slack/slack', self.display)
+        policy = self.policy(seconds=30)
+        view = app.View(gaming=True, visible=set(), delay=30)
+        self.assertEqual(app.exemption(root, [root], policy, set(), view), 'off screen for less than 30 s')
+        self.assertEqual(view.next_deadline, view.now + 30)
+        view.now += 29
+        self.assertIsNotNone(app.exemption(root, [root], policy, set(), view))
+        view.now += 1
+        self.assertIsNone(app.exemption(root, [root], policy, set(), view))
+        # Coming on screen restarts the wait.
+        view.visible = {10}
+        self.assertEqual(app.exemption(root, [root], policy, set(), view), 'on screen')
+        view.visible = set()
+        self.assertIsNotNone(app.exemption(root, [root], policy, set(), view))
+
+    def test_deadline_wakes_the_loop_once(self):
+        policy = self.policy(seconds=30)
+        calls = []
+
+        def apply(name, *args, **kwargs):
+            calls.append(name)
+            view = kwargs.get('view')
+            if name == 'SIGSTOP' and len(calls) == 1:
+                view.next_deadline = view.now  # Due immediately.
+            elif name == 'SIGSTOP':
+                raise RuntimeError('second decision')
+
+        with mock.patch.object(app, 'app_signal', side_effect=apply):
+            with self.assertRaisesRegex(RuntimeError, 'second decision'):
+                app.gaming_watch(policy)
+        self.assertEqual(calls, ['SIGSTOP', 'SIGSTOP', 'SIGCONT'])
 
     def test_media_changes_and_monitor_failure_resume(self):
         display = self.display
@@ -42,7 +94,7 @@ class GamingTests(unittest.TestCase):
         idle = self.browser(display, name='slack')
         ignored = self.browser(display, name='chromium')
         policy = app.load_policy()
-        policy.gaming = ['slack']
+        policy.gaming_seconds = 0
         policy.ignore = ['chromium']
         send = app.app_signal
         calls = []
@@ -73,41 +125,50 @@ class GamingTests(unittest.TestCase):
         media.terminate.assert_called_once()
         self.assert_state(playing + idle, False)
 
-    def test_window_events_drive_decisions_without_a_timer(self):
-        policy = app.load_policy()
-        policy.gaming = ['slack']
-        policy.suspend_media = ['*']
+    def test_window_events_decide_only_when_the_screen_changes(self):
         ours, hyprland = socket.socketpair()
         self.addCleanup(hyprland.close)
-        events = [b'activewindow>>foot,~\n', b'openwindow>>1,1,slack,Slack\n', b'closewindow>>1\n']
-        calls = []
+        calls, screens = [], []
+
+        def screen():
+            screens.append(None)
+            if len(screens) == 2:
+                # A window opened on a hidden workspace: nothing on screen
+                # changed, so no decision. Then switch workspace.
+                hyprland.sendall(b'workspacev2>>2,2\n')
+                return set()
+            return set() if len(screens) == 1 else {7}
 
         def apply(name, *args, **kwargs):
-            calls.append((name, kwargs.get('windows')))
-            if name != 'SIGSTOP':
-                return
-            # Irrelevant events cause no decision; window changes do.
-            while events:
-                line = events.pop(0)
-                hyprland.sendall(line)
-                if not line.startswith(b'activewindow'):
-                    return
-            hyprland.close()
+            calls.append((name, kwargs['view'].visible if 'view' in kwargs else None))
+            if name == 'SIGSTOP' and len(calls) == 1:
+                # Focus changes are not screen changes and are not read.
+                hyprland.sendall(b'activewindow>>foot,~\nopenwindow>>1,2,slack,Slack\n')
+            elif name == 'SIGSTOP':
+                hyprland.close()
 
         with mock.patch.object(app, 'hyprland_events', return_value=ours), \
-             mock.patch.object(app, 'mapped_clients', side_effect=[set(), {7}, set()]), \
+             mock.patch.object(app, 'visible_clients', side_effect=screen), \
              mock.patch.object(app, 'app_signal', side_effect=apply):
             with self.assertRaisesRegex(RuntimeError, 'Hyprland event socket closed'):
-                app.gaming_watch(policy)
-        self.assertEqual(calls, [('SIGSTOP', set()), ('SIGSTOP', {7}), ('SIGSTOP', set()), ('SIGCONT', None)])
+                app.gaming_watch(self.policy())
+        self.assertEqual(calls, [('SIGSTOP', set()), ('SIGSTOP', {7}), ('SIGCONT', None)])
+        self.assertEqual(len(screens), 3)
+
+    def test_unknown_screen_never_pauses(self):
+        with mock.patch.object(app, 'visible_clients', return_value=None), \
+             mock.patch.object(app, 'app_signal') as send:
+            with self.assertRaisesRegex(RuntimeError, 'on screen'):
+                app.gaming_apply(self.policy(), set(), ':1', app.View(gaming=True), force=True)
+            send.assert_not_called()
+        root = app.Process(10, 1, 5, ('slack',), '/opt/slack/slack', ':1')
+        self.assertEqual(app.exemption(root, [root], self.policy(), set(), app.View(gaming=True)),
+                         'window list unknown')
 
     def test_suspension_failure_still_resumes(self):
-        policy = app.load_policy()
-        policy.gaming = ['slack']
-        policy.suspend_media = ['*']
         with mock.patch.object(app, 'app_signal', side_effect=[RuntimeError('signal failed'), None]) as send:
             with self.assertRaisesRegex(RuntimeError, 'signal failed'):
-                app.gaming_watch(policy)
+                app.gaming_watch(self.policy())
         self.assertEqual([c.args[0] for c in send.call_args_list], ['SIGSTOP', 'SIGCONT'])
 
 
