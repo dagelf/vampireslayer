@@ -1,5 +1,54 @@
 # Validation
 
+## 1.3.1 — Omarchy 4.x IPC, overridable inhibitors, no polling (2026-12-26)
+
+Checked on Omarchy 4.6.1 with Hyprland 0.57.2. The plugin was neither
+installed nor enabled; nothing was signalled on the live desktop.
+
+**Found in 1.3.0.** `omarchy-shell omarchy.idle status` returns "Target not
+found" (exit 1) on Omarchy 4.6.1, whose idle service registers the IPC target
+`idle`. Because the plugin always passed `--omarchy`, Watching would fail at
+startup and stop after four restarts. The 1.3.0 test used a fake
+`omarchy-shell` that accepted only `omarchy.idle`, so it could not catch this.
+
+**Changes.**
+
+- Status lookup tries `idle`, then `omarchy.idle`. The end-to-end test's fake
+  shell now accepts only `idle status`.
+- `respect_inhibitors` (default `false`). Off: ext-idle-notify v2 input-only
+  idle, and Omarchy is never queried. On: inhibitor-aware idle, Stay Awake keeps
+  every app running, and a ScreenSaver inhibit keeps only its holder's family
+  running.
+- No polling. Watching reads Omarchy's status once per freeze decision (idle
+  start and media changes) instead of every two seconds. Gaming re-evaluates on
+  Hyprland `openwindow`, `closewindow` and `minimized` events and on media
+  changes, instead of running `hyprctl` and `omarchy-shell` every two seconds.
+- Password managers are no longer hardcoded as exempt; the default `ignore` is
+  empty and the TOML explains when to add them.
+- Freezing writes the recovery record once per decision, before any signal,
+  instead of once per process.
+
+**Results.**
+
+- Test suite: 69 tests, 4 skipped (the private-bus wrappers), no failures. Run
+  in a separate user and PID namespace so no desktop process was visible.
+  New tests cover the IPC fallback, per-app inhibitor matching, a single status
+  read per idle event (counted by the fake shell), no queries when inhibitors
+  are overridden, opcode 2 by default and opcode 1 when respected, and
+  event-driven Gaming.
+- Live preview (`list --omarchy`) on the desktop: Chrome found via its Wayland
+  socket and kept while playing; Firefox eligible. Both settings report as
+  expected ("overridden" or "respected").
+- Live helper: Hyprland 0.57.2 accepted both the input-only and the
+  inhibitor-aware request without a protocol error. Connecting to Hyprland's
+  event socket succeeded.
+- Observed on the desktop: a Chrome YouTube tab held a "Video Wake Lock"
+  ScreenSaver inhibit and a Wayland idle inhibitor at the same time, and
+  released both when playback stopped.
+
+**Not tested.** The QML smoke test, an installed plugin on a live session, and
+Gaming with a real windowless app.
+
 ## 1.3.0 — Omarchy safety and browser detection (2026-12-26)
 
 The [original review](OMARCHY-REVIEW.md) covers the previous behavior at

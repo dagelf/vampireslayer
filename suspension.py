@@ -61,11 +61,17 @@ class Journal:
             if data['boot'] == self.boot:
                 self.records = data['records']
         self.keep = set()
+        self.dirty = False
 
     def save(self):
         with tempfile.NamedTemporaryFile(mode='w', dir=self.path.parent, delete=False) as file:
             json.dump(dict(boot=self.boot, records=self.records), file)
         os.replace(file.name, self.path)
+        self.dirty = False
+
+    def commit(self):
+        if self.dirty:
+            self.save()
 
     def track(self, key, display, **record):
         self.keep.add(key)
@@ -74,21 +80,40 @@ class Journal:
             self.records[key] = dict(display=display, **record)
             self.save()
 
-    def stop(self, proc, fd, display):
+    def prepare(self, proc, display):
+        """Record a pending stop without writing; commit() before signalling.
+
+        Returns the record key, or None when the target is gone, reused, or was
+        already stopped by someone else (never ours to resume).
+        """
         key = f'pid:{proc.pid}:{proc.started}'
         started, state = identity(proc.pid)
         if started != proc.started:
-            return
+            return None
         if state in (b'T', b't'):
             if key in self.records:
                 self.keep.add(key)
+            return None
+        self.keep.add(key)
+        if key not in self.records:
+            self.records[key] = dict(display=display, pid=proc.pid, started=started)
+            self.dirty = True
+        return key
+
+    def discard(self, key):
+        if self.records.pop(key, None) is not None:
+            self.dirty = True
+
+    def stop(self, proc, fd, display):
+        key = self.prepare(proc, display)
+        if key is None:
             return
-        self.track(key, display, pid=proc.pid, started=started)
+        self.commit()
         try:
             signal.pidfd_send_signal(fd, signal.SIGSTOP)
         except OSError:
-            self.records.pop(key)
-            self.save()
+            self.discard(key)
+            self.commit()
             raise
 
     def claim_scope(self, path, display):

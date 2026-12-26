@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
 import test_background_suspend as fixtures
@@ -126,7 +127,7 @@ class PlainLines(Lines):
 
 
 class WaylandProtocolTests(unittest.TestCase):
-    def test_inhibitor_aware_v2_events_multiseat_and_disconnect(self):
+    def test_input_only_v2_events_multiseat_and_disconnect(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory, 'wayland-test')
             server = Compositor(path, seats=2)
@@ -136,8 +137,9 @@ class WaylandProtocolTests(unittest.TestCase):
             self.addCleanup(self.stop, child)
             events = PlainLines(child.stdout)
             first, second = server.requests.get(timeout=5), server.requests.get(timeout=5)
-            self.assertEqual(first[1:3], (1, 1234))
-            self.assertEqual(second[1:3], (1, 1234))
+            # Default: inhibitors are overridden, so only input counts (opcode 2).
+            self.assertEqual(first[1:3], (2, 1234))
+            self.assertEqual(second[1:3], (2, 1234))
             self.assertEqual(events.read(), 'active')
             server.send(first[0], 0)
             server.send(second[0], 0)
@@ -148,6 +150,20 @@ class WaylandProtocolTests(unittest.TestCase):
             child.wait(timeout=3)
             self.assertEqual(child.returncode, 1)
             self.assertIn(b'disconnected', child.stderr.read())
+            self.assertEqual(server.errors, [])
+            self.doCleanups()
+
+    def test_v2_respects_inhibitors_when_asked(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, 'wayland-test')
+            server = Compositor(path)
+            self.addCleanup(server.close)
+            child = subprocess.Popen([sys.executable, str(HELPER), str(path), '1000', 'inhibitors'],
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.addCleanup(self.stop, child)
+            notification, opcode, timeout, _ = server.requests.get(timeout=5)
+            self.assertEqual((opcode, timeout), (1, 1000))
+            self.stop(child)
             self.assertEqual(server.errors, [])
             self.doCleanups()
 
@@ -180,18 +196,80 @@ class WaylandProtocolTests(unittest.TestCase):
 class WaylandStateTests(unittest.TestCase):
     assert_state = fixtures.IdleTests.assert_state
 
-    def test_plugin_inhibition_and_disconnect_recover_real_child(self):
+    def test_omarchy_inhibitors_are_read_once_per_idle_event(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())
         path = Path(directory)
         server = Compositor(path / 'wayland-test')
         self.addCleanup(server.close)
         status = path / 'status.json'
-        status.write_text(json.dumps(dict(enabled=True, stayAwake=False, appInhibitors=[])))
+        calls = path / 'calls'
+        status.write_text(json.dumps(dict(enabled=False, stayAwake=True, appInhibitors=[])))
         ipc = path / 'omarchy-shell'
-        ipc.write_text('#!/bin/sh\n[ "$*" = "omarchy.idle status" ] || exit 1\ncat "$XDG_RUNTIME_DIR/status.json"\n')
+        # Answers only to the target Omarchy 4.x registers, and counts queries.
+        ipc.write_text('#!/bin/sh\n[ "$*" = "idle status" ] || exit 1\n'
+                       'echo >> "$XDG_RUNTIME_DIR/calls"\ncat "$XDG_RUNTIME_DIR/status.json"\n')
         ipc.chmod(0o700)
         config = path / 'policy.toml'
-        config.write_text('suspend=["vs-idle-fixture"]\ndetect_electron=false\nsuspend_media=["*"]\nidle_minutes=7\n')
+        config.write_text('suspend=["vs-idle-fixture","vs-other-fixture"]\ndetect_electron=false\n'
+                          'suspend_media=["*"]\nidle_minutes=7\nrespect_inhibitors=true\n')
+        env = dict(os.environ, WAYLAND_DISPLAY='wayland-test', XDG_RUNTIME_DIR=directory,
+                   PATH=directory + os.pathsep + os.environ['PATH'])
+        env.pop('HYPRLAND_INSTANCE_SIGNATURE', None)
+        children = []
+        for name in ('vs-idle-fixture', 'vs-other-fixture'):
+            child = subprocess.Popen([name, '-c', 'import signal; signal.pause()'],
+                                     executable=sys.executable, env=env)
+            self.addCleanup(child.wait, 3)
+            self.addCleanup(child.kill)
+            children.append(child.pid)
+        keeper, other = children
+        watcher = subprocess.Popen([fixtures.SCRIPT, 'run', '--omarchy', '--config', config],
+                                   env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(WaylandProtocolTests.stop, watcher)
+        output = PlainLines(watcher.stdout)
+
+        def wait_for(text):
+            while text not in output.read():
+                pass
+
+        notification, opcode, timeout, _ = server.requests.get(timeout=5)
+        self.assertEqual((opcode, timeout), (1, 420000))  # Compositor inhibitors respected.
+        queries = len(calls.read_text().splitlines())  # Startup check.
+        # Stay Awake: nothing is frozen.
+        server.send(notification, 0)
+        wait_for('Stay Awake is on')
+        self.assert_state(children, False)
+        # One app holds a keep-awake request: only its family keeps running.
+        status.write_text(json.dumps(dict(enabled=False, stayAwake=False,
+                                          appInhibitors=[{'app': 'vs-idle-fixture', 'reason': 'video'}])))
+        server.send(notification, 1)
+        server.send(notification, 0)
+        self.assert_state([other], True)
+        self.assert_state([keeper], False)
+        # No requests left: the next idle period freezes both.
+        status.write_text(json.dumps(dict(enabled=True, stayAwake=False, appInhibitors=[])))
+        server.send(notification, 1)
+        self.assert_state([other], False)
+        server.send(notification, 0)
+        self.assert_state(children, True)
+        # Exactly one status read per idle event: no timer rechecks while idle.
+        time.sleep(0.5)
+        self.assertEqual(len(calls.read_text().splitlines()), queries + 3)
+        server.close()
+        self.assertNotEqual(watcher.wait(timeout=5), 0)
+        self.assertIn(b'idle monitoring lost', watcher.stderr.read())
+        self.assert_state(children, False)
+
+    def test_inhibitors_overridden_by_default_without_omarchy_queries(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        path = Path(directory)
+        server = Compositor(path / 'wayland-test')
+        self.addCleanup(server.close)
+        ipc = path / 'omarchy-shell'
+        ipc.write_text('#!/bin/sh\necho >> "$XDG_RUNTIME_DIR/calls"\nexit 1\n')
+        ipc.chmod(0o700)
+        config = path / 'policy.toml'
+        config.write_text('suspend=["vs-idle-fixture"]\ndetect_electron=false\nsuspend_media=["*"]\n')
         env = dict(os.environ, WAYLAND_DISPLAY='wayland-test', XDG_RUNTIME_DIR=directory,
                    PATH=directory + os.pathsep + os.environ['PATH'])
         child = subprocess.Popen(['vs-idle-fixture', '-c', 'import signal; signal.pause()'],
@@ -201,17 +279,13 @@ class WaylandStateTests(unittest.TestCase):
         watcher = subprocess.Popen([fixtures.SCRIPT, 'run', '--omarchy', '--config', config],
                                    env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.addCleanup(WaylandProtocolTests.stop, watcher)
-        notification, opcode, timeout, _ = server.requests.get(timeout=5)
-        self.assertEqual((opcode, timeout), (1, 420000))
+        notification, opcode, _, _ = server.requests.get(timeout=5)
+        self.assertEqual(opcode, 2)  # Input only: wake locks cannot hold the countdown.
         server.send(notification, 0)
         self.assert_state([child.pid], True)
-        status.write_text(json.dumps(dict(enabled=False, stayAwake=False, appInhibitors=['call'])))
-        self.assert_state([child.pid], False)
-        status.write_text(json.dumps(dict(enabled=True, stayAwake=False, appInhibitors=[])))
-        self.assert_state([child.pid], True)
+        self.assertFalse((path / 'calls').exists())  # Omarchy is never asked.
         server.close()
         self.assertNotEqual(watcher.wait(timeout=5), 0)
-        self.assertIn(b'idle monitoring lost', watcher.stderr.read())
         self.assert_state([child.pid], False)
 
     def test_native_process_without_display_is_selected_and_resumed(self):

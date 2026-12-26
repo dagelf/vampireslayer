@@ -77,21 +77,67 @@ class DesktopSockets:
         return displays.pop() if len(displays) == 1 else ''
 
 
-def idle_allowed():
-    """Omarchy's IPC status combines Stay Awake and ScreenSaver inhibits."""
-    try:
-        raw = subprocess.check_output(['omarchy-shell', 'omarchy.idle', 'status'],
-                                      timeout=2, stderr=subprocess.DEVNULL)
-        status = json.loads(raw)
+# Omarchy 4.x registers the idle service's IPC target as "idle". The plugin id
+# is kept as a fallback for shells that register it under that name instead.
+IDLE_TARGETS = ('idle', 'omarchy.idle')
+
+
+def omarchy_idle_status():
+    """One read of Omarchy's Stay Awake state and ScreenSaver app inhibits.
+
+    Called once per freeze decision, never on a timer: Omarchy publishes no
+    change event, and a frozen app cannot take a new inhibit anyway.
+    """
+    missing = None
+    for target in IDLE_TARGETS:
+        try:
+            raw = subprocess.check_output(['omarchy-shell', target, 'status'],
+                                          timeout=2, stderr=subprocess.DEVNULL)
+        except subprocess.CalledProcessError as error:
+            missing = error  # Unknown target; try the next name.
+            continue
+        except (OSError, subprocess.SubprocessError) as error:
+            raise RuntimeError('Omarchy idle status unavailable') from error
+        try:
+            status = json.loads(raw)
+        except ValueError as error:
+            raise RuntimeError('Omarchy idle status is not JSON') from error
         if (not isinstance(status, dict) or not isinstance(status.get('appInhibitors'), list)
-                or type(status.get('enabled')) is not bool or type(status.get('stayAwake')) is not bool):
-            raise ValueError('Missing Omarchy app inhibitor status')
-        return (status.get('enabled') is True
-                and status.get('stayAwake') is False
-                and status.get('stayAwakeStateLoaded', True) is True
-                and status.get('appInhibitors') == [])
-    except (ValueError, OSError, subprocess.SubprocessError) as error:
-        raise RuntimeError('Omarchy idle status unavailable') from error
+                or type(status.get('stayAwake')) is not bool):
+            raise RuntimeError('Omarchy idle status lacks Stay Awake or app inhibitors')
+        return status
+    raise RuntimeError('Omarchy idle status unavailable') from missing
+
+
+def inhibitor_apps(status):
+    """App identifiers holding ScreenSaver inhibits, as Omarchy reports them."""
+    apps = []
+    for entry in status['appInhibitors']:
+        app = entry.get('app') if isinstance(entry, dict) else entry
+        if isinstance(app, str) and app.strip():
+            apps.append(app.strip())
+    return apps
+
+
+SHARED_BIN = {Path(p) for p in ('/bin', '/sbin', '/usr/bin', '/usr/sbin', '/usr/local/bin')}
+
+
+def inhibitor_matches(app, members):
+    """Does an inhibitor name belong to this app family?
+
+    Apps name themselves inconsistently: Chrome sends its launcher path
+    (/opt/google/chrome/google-chrome, beside the chrome binary), Firefox
+    sends "Firefox", portals send an app id such as org.chromium.Chromium.
+    """
+    path = Path(app)
+    names = {path.name.lower(), path.name.rsplit('.', 1)[-1].lower()}
+    for proc in members:
+        if names & {name.lower() for name in proc.names}:
+            return True
+        parent = Path(proc.exe).parent
+        if path.is_absolute() and path.parent == parent and parent not in SHARED_BIN:
+            return True
+    return False
 
 
 def x11_clients():

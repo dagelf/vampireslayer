@@ -22,8 +22,9 @@ class Interface(C.Structure):
 
 class WaylandIdle:
     """Small binding for registry, seats, and ext-idle-notify only."""
-    def __init__(self, path, milliseconds):
+    def __init__(self, path, milliseconds, respect_inhibitors=False):
         self.milliseconds = milliseconds
+        self.respect_inhibitors = respect_inhibitors
         self.lib = C.CDLL('libwayland-client.so.0')
         self.keep = []  # C callbacks and protocol descriptors must stay alive.
         self.globals, self.seats = {}, {}
@@ -95,8 +96,9 @@ class WaylandIdle:
         self.seats[name] = False
         seat = self.bind(name, self.seat_type, 1)
         self.listen(seat, [([C.c_uint32], lambda capabilities: None)])
-        # Opcode 1 observes compositor inhibitors on both protocol versions.
-        notification = self.request(self.manager, 1,
+        # Opcode 1 observes compositor inhibitors; opcode 2 (v2) counts input only.
+        opcode = 2 if not self.respect_inhibitors and self.version >= 2 else 1
+        notification = self.request(self.manager, opcode,
                                     self.notification_type, self.version,
                                     None, C.c_uint32(self.milliseconds), C.c_void_p(seat))
         self.listen(notification, [([], lambda: self.seat_state(name, True)),
@@ -133,7 +135,7 @@ class WaylandIdle:
         self.manager_name, version = managers[0]
         self.version = min(version, 2)
         self.manager = self.bind(self.manager_name, self.manager_type, self.version)
-        if self.version == 1:
+        if self.version == 1 and not self.respect_inhibitors:
             print('Wayland idle protocol v1: compositor idle inhibitors still apply', file=sys.stderr, flush=True)
         for name, (interface, _) in list(self.globals.items()):
             if interface == b'wl_seat':
@@ -221,10 +223,10 @@ def gnome_watch(milliseconds, compositor_pid):
                     pass
 
 
-def watch(path, milliseconds):
+def watch(path, milliseconds, respect_inhibitors=False):
     if not 0 < milliseconds <= 0xffffffff:
         raise ValueError('Idle interval must fit in a positive 32-bit millisecond value')
-    client = WaylandIdle(path, milliseconds)
+    client = WaylandIdle(path, milliseconds, respect_inhibitors)
     try:
         compositor_pid = client.run()
     finally:
@@ -234,7 +236,8 @@ def watch(path, milliseconds):
 
 if __name__ == '__main__':
     try:
-        watch(sys.argv[1], int(sys.argv[2]))
+        # Optional third argument: "inhibitors" respects compositor idle inhibitors.
+        watch(sys.argv[1], int(sys.argv[2]), sys.argv[3:] == ['inhibitors'])
     except Exception as error:
         print(f'Wayland idle monitoring unavailable: {error}', file=sys.stderr)
         raise SystemExit(1)

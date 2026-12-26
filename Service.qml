@@ -12,6 +12,7 @@ Item {
     property string activeState: "unknown"
     property int idleMinutes: 15
     property bool gamingConfigured: false
+    property bool respectInhibitors: false
     property bool started: false
     property string error: ""
     property bool initialized: false
@@ -44,6 +45,7 @@ Item {
             activeState = state.activeState;
             idleMinutes = state.idleMinutes || 15;
             gamingConfigured = state.gamingConfigured === true;
+            respectInhibitors = state.respectInhibitors === true;
             if (!initialized) error = "";
             initialized = true;
             if (!started) {
@@ -92,7 +94,7 @@ Item {
         function watching(): string { return root.setMode("watching"); }
         function suspended(): string { return root.setMode("suspended"); }
         function edit(): void { root.editConfig(); }
-        function status(): string { return JSON.stringify({mode: root.mode, iconStyle: root.iconStyle, activeState: root.activeState, idleMinutes: root.idleMinutes, gamingConfigured: root.gamingConfigured, busy: root.busy, error: root.error}); }
+        function status(): string { return JSON.stringify({mode: root.mode, iconStyle: root.iconStyle, activeState: root.activeState, idleMinutes: root.idleMinutes, gamingConfigured: root.gamingConfigured, respectInhibitors: root.respectInhibitors, busy: root.busy, error: root.error}); }
     }
     Component.onDestruction: Quickshell.execDetached(["systemctl", "--user", "stop", "vampireslayer.service"])
 }
