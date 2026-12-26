@@ -1,5 +1,26 @@
 # Validation
 
+## 1.3.2 — hide Hyprland's "not responding" dialog while paused (2026-12-26)
+
+Checked on Omarchy 4.6.1 with Hyprland 0.57.2 (Lua config), using a throwaway
+foot window on a hidden special workspace, matched with `pgrep -x`:
+
+- Control, dialog on: a stopped window got the dialog after 4.5 s (three missed
+  pings), and the dialog closed by itself after SIGCONT.
+- Dialog off during a 12 s stop, then on again immediately after SIGCONT,
+  three runs: no dialog during the stop or in the 6 s after restoring.
+- `hyprctl keyword` is gone on the Lua config; `hyprctl eval
+  'hl.config({ misc = { enable_anr_dialog = false } })'` sets it at run time.
+  Older configs fall back to `keyword`.
+
+Unit tests (`NotRespondingTests`) cover hiding and restoring, a user who turned
+the dialog off keeping it off, the setting off, no Hyprland, and restoring after
+a run that died while apps were paused. The fixtures drop
+`HYPRLAND_INSTANCE_SIGNATURE` so tests never change the live compositor.
+
+`IsolatedBusTests` and `IsolatedMutterTests` fail here with and without this
+change: their fake players import `dbus`, and `python-dbus` is not installed.
+
 ## 1.3.1 — Omarchy 4.x IPC, overridable inhibitors, no polling (2026-12-26)
 
 Checked on Omarchy 4.6.1 with Hyprland 0.57.2. The plugin was neither

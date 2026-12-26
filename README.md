@@ -29,6 +29,9 @@ let you preserve builds and other jobs. They are off by default. No polling
 loop, browser extension or second Quickshell instance is required: every
 decision is triggered by an idle, input, media or window event.
 
+**What changed in 1.3.2:** Hyprland's "not responding" dialog no longer pops
+up for paused apps (`hide_not_responding`), and the tooltip is shorter.
+
 **What changed in 1.3.1:** works with Omarchy 4.x's `idle` IPC target, app
 keep-awake requests are overridden by default (`respect_inhibitors`), no
 two-second rechecks in Watching or Gaming, and password managers are no longer
@@ -245,6 +248,14 @@ display. Standalone Watching can also monitor independent X11/VNC displays.
 Each desktop has its own idle state; all apps on an active desktop stay awake. XTEST-generated input is ignored on
 X11; on Wayland, the compositor decides which activity resets its idle counter.
 
+A paused app cannot answer Hyprland's pings, so after about 4.5 seconds
+Hyprland offers to kill it in a "not responding" dialog. By default
+(`hide_not_responding = true`) Vampire Slayer turns that dialog off while
+anything is paused and puts your setting back as soon as nothing is. The
+setting it saved survives a crash: the next resume, including the one when the
+service stops, restores it. Reloading the Hyprland config while apps are paused
+turns the dialog back on until the next pause.
+
 ## Desktop detection
 
 No backend setting is needed. If `WAYLAND_DISPLAY` is set, connect to that socket
@@ -317,6 +328,7 @@ editing your user policy. Patterns are case-insensitive shell globs, not regular
 | --- | --- |
 | `idle_minutes` | 15 by default. Accepts whole minutes from 1 to 71582. |
 | `respect_inhibitors` | `false`: only input decides idle; app keep-awake requests and Stay Awake are overridden. `true`: see [Keep-awake requests](#keep-awake-requests-respect_inhibitors). |
+| `hide_not_responding` | `true`: Hyprland's "not responding" dialog is off while apps are paused, then restored. `false`: leave it alone. |
 | `gaming` | Empty by default. Only matching eligible roots may pause in Gaming. |
 | `suspend` | Firefox, Chromium, Chrome, Opera, Brave, other browser variants, common Electron apps and editors, Electron and NW.js runtimes. Matches executable basenames. |
 | `detect_electron` | `true`: also recognize renamed executables with adjacent `resources/app.asar` or `resources/electron.asar`. |

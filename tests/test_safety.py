@@ -15,6 +15,78 @@ import desktop
 import suspension
 
 
+class NotRespondingTests(unittest.TestCase):
+    """Hyprland's dialog is hidden only while something is paused."""
+
+    def setUp(self):
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.dict(os.environ, {'XDG_RUNTIME_DIR': str(self.directory)}))
+        self.option = {'bool': True}
+        self.calls = []
+
+        def hyprctl(*args):
+            self.calls.append(args)
+            if args[:2] == ('-j', 'getoption'):
+                return json.dumps(self.option) if self.option is not None else None
+            if args[0] == 'eval':
+                self.option = {'bool': 'true' in args[1]}
+                return 'ok'
+            return None
+        self.enterContext(mock.patch.object(suspension, 'hyprctl', side_effect=hyprctl))
+
+    def cycle(self, paused, hide=True):
+        with suspension.transition(None) as journal:
+            journal.hide_not_responding = hide
+            if paused:
+                journal.records['pid:1:1'] = dict(display=None, pid=1, started=1)
+                journal.keep.add('pid:1:1')
+            else:
+                journal.records.clear()
+                journal.save()
+
+    def test_hidden_while_paused_then_restored(self):
+        self.cycle(True)
+        self.assertEqual(self.option, {'bool': False})
+        self.cycle(True)  # Still paused: the saved setting is not overwritten.
+        self.cycle(False, hide=False)  # Resume needs no policy.
+        self.assertEqual(self.option, {'bool': True})
+        self.assertFalse(any(self.directory.glob('vampireslayer-*/anr.json')))
+
+    def test_user_who_turned_it_off_keeps_it_off(self):
+        self.option = {'bool': False}
+        self.cycle(True)
+        self.cycle(False)
+        self.assertEqual(self.option, {'bool': False})
+        self.assertFalse([c for c in self.calls if c[0] == 'eval'])
+
+    def test_setting_off_or_not_hyprland(self):
+        self.cycle(True, hide=False)
+        self.assertEqual(self.option, {'bool': True})
+        self.cycle(False)
+        self.option = None  # No Hyprland: nothing saved, nothing to restore.
+        self.cycle(True)
+        self.assertFalse(any(self.directory.glob('vampireslayer-*/anr.json')))
+
+    def test_restored_after_a_crash(self):
+        code = ('import os, sys, suspension\n'
+                'suspension.hyprctl = lambda *a: \'{"bool": true}\' if a[0] == "-j" else "ok"\n'
+                'with suspension.transition(None) as j:\n'
+                '    j.hide_not_responding = True\n'
+                '    j.records["pid:1:1"] = dict(display=None, pid=1, started=1); j.keep.add("pid:1:1")\n'
+                '    j.save()\n'
+                'os._exit(9)')  # Dies without resuming.
+        # A run that paused something and then died leaves the saved setting.
+        subprocess.run([sys.executable, '-B', '-c', code],
+                       cwd=Path(suspension.__file__).parent)
+        saved = next(self.directory.glob('vampireslayer-*/anr.json'))
+        self.assertEqual(json.loads(saved.read_text()), {'enabled': True})
+        self.option = {'bool': False}  # As the crashed run left it.
+        with mock.patch.object(suspension, 'release'):
+            app.app_signal('SIGCONT')
+        self.assertEqual(self.option, {'bool': True})
+        self.assertFalse(saved.exists())
+
+
 class RecoveryTests(unittest.TestCase):
     browser = fixtures.IdleTests.browser
     assert_state = fixtures.IdleTests.assert_state

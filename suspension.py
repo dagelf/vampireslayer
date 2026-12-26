@@ -62,6 +62,8 @@ class Journal:
                 self.records = data['records']
         self.keep = set()
         self.dirty = False
+        # Set by a caller that may stop apps; restoring never depends on it.
+        self.hide_not_responding = False
 
     def save(self):
         with tempfile.NamedTemporaryFile(mode='w', dir=self.path.parent, delete=False) as file:
@@ -147,11 +149,72 @@ class Journal:
             raise RuntimeError('Could not resume ' + ', '.join(errors))
 
 
+ANR = 'misc:enable_anr_dialog'
+
+
+def hyprctl(*args):
+    if not os.environ.get('HYPRLAND_INSTANCE_SIGNATURE'):
+        return None
+    try:
+        result = subprocess.run(['hyprctl', *args], capture_output=True, text=True, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def anr_dialog():
+    """Hyprland's "not responding" dialog setting, or None off Hyprland."""
+    try:
+        data = json.loads(hyprctl('-j', 'getoption', ANR) or 'null')
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    value = data.get('bool', data.get('int'))
+    return bool(value) if isinstance(value, (bool, int)) else None
+
+
+def set_anr_dialog(enabled):
+    value = 'true' if enabled else 'false'
+    # Lua configs (0.55+) dropped runtime keywords; older ones lack eval.
+    return (hyprctl('eval', f'hl.config({{ misc = {{ enable_anr_dialog = {value} }} }})') == 'ok'
+            or hyprctl('keyword', ANR, value) == 'ok')
+
+
+def quiet_not_responding(directory, paused, hide):
+    """Hide Hyprland's dialog while anything is paused, then put back the
+    user's setting. The saved setting survives crashes; any later
+    transition with nothing paused restores it."""
+    saved = directory / 'anr.json'
+    if paused:
+        if not hide or saved.exists():
+            return
+        enabled = anr_dialog()
+        if enabled is None:
+            return
+        with tempfile.NamedTemporaryFile(mode='w', dir=directory, delete=False) as file:
+            json.dump(dict(enabled=enabled), file)
+        os.replace(file.name, saved)
+        if enabled:
+            set_anr_dialog(False)
+    elif saved.exists():
+        try:
+            enabled = json.loads(saved.read_text()).get('enabled')
+        except (OSError, ValueError, AttributeError):
+            enabled = None
+        if enabled is True and not set_anr_dialog(True) and anr_dialog() is not None:
+            return  # Hyprland is up but refused: keep the record to retry.
+        saved.unlink(missing_ok=True)
+
+
 @contextmanager
 def transition(display):
     directory = runtime_dir()
     with (directory / 'lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         journal = Journal(directory / 'stops.json')
-        yield journal
-        journal.reconcile(display)
+        try:
+            yield journal
+            journal.reconcile(display)
+        finally:
+            quiet_not_responding(directory, bool(journal.records), journal.hide_not_responding)

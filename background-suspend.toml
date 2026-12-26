@@ -15,6 +15,12 @@ idle_minutes = 15
 # running. Neither setting reliably protects calls: add call apps to ignore.
 respect_inhibitors = false
 
+# Hyprland shows a "not responding" dialog for any window whose app is paused.
+# true (default): the dialog is turned off while apps are paused, and your own
+# setting is put back when they resume, also after a crash or restart.
+# false: leave the dialog alone.
+hide_not_responding = true
+
 # Gaming is opt-in. Only windowless members of the suspend list can qualify.
 # Example: gaming = ["slack", "discord*"]. Browsers stay running.
 gaming = []

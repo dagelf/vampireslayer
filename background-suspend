@@ -53,6 +53,8 @@ class Policy:
     # are overridden. On: compositor inhibitors pause the idle countdown and,
     # under Omarchy, Stay Awake and ScreenSaver inhibits keep apps running.
     respect_inhibitors: bool = False
+    # Hide Hyprland's "not responding" dialog while apps are paused.
+    hide_not_responding: bool = True
     # Set by --omarchy at run time, never from TOML.
     omarchy: bool = field(default=False, metadata={'runtime': True})
 
@@ -72,7 +74,7 @@ def load_policy(path=CONFIG):
         if not isinstance(value, list) or any(not isinstance(p, str) or not p.strip() for p in value):
             raise ValueError(f'{key} must be a list of nonempty glob patterns')
         data[key] = value
-    for key in ('detect_electron', 'worker_exceptions', 'respect_inhibitors'):
+    for key in ('detect_electron', 'worker_exceptions', 'respect_inhibitors', 'hide_not_responding'):
         if key in data and type(data[key]) is not bool:
             raise ValueError(f'{key} must be true or false')
     if 'icon_style' in data and not isinstance(data['icon_style'], str):
@@ -311,6 +313,7 @@ def app_signal(name, display=None, playing=None, policy=None, worker_watch=None,
         if name == 'SIGCONT':
             return
         policy = policy if policy is not None else load_policy()
+        journal.hide_not_responding = policy.hide_not_responding
         vetoes = inhibitor_vetoes(policy)
         if vetoes == KEEP_ALL:
             return  # The transition releases anything frozen earlier.

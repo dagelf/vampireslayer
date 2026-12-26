@@ -13,6 +13,9 @@ import signal
 import subprocess
 import sys
 import tempfile
+
+# Never touch the live compositor's settings, here or in child processes.
+os.environ.pop('HYPRLAND_INSTANCE_SIGNATURE', None)
 import time
 import unittest
 from unittest import mock

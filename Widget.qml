@@ -32,7 +32,7 @@ BarWidget {
         tooltipText: "Vampire Slayer — " + root.label + "\n" + root.operation
             + "\nClick: Watching → Gaming → Suspended"
             + "\nDouble-click or right-click: edit TOML"
-            + "\nIgnore/media rules apply. Brought to you by dagelf."
+            + "\nIgnore/media rules apply."
             + (root.service && root.service.error ? "\n" + root.service.error : "")
         // WidgetButton registers with Omarchy's bar drag/click routing.
         // Delay a single click so a double-click never changes modes first.
