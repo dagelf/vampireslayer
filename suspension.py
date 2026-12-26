@@ -63,7 +63,7 @@ class Journal:
         self.keep = set()
         self.dirty = False
         # Set by a caller that may stop apps; restoring never depends on it.
-        self.hide_not_responding = False
+        self.hide_not_responding = None  # Resume-only transitions have no policy.
 
     def save(self):
         with tempfile.NamedTemporaryFile(mode='w', dir=self.path.parent, delete=False) as file:
@@ -208,7 +208,7 @@ def quiet_not_responding(directory, paused, hide):
         # A Hyprland session that has ended took its runtime setting with it.
         saved.unlink(missing_ok=True)
         record = None
-    if paused:
+    if paused and hide is not False:
         if not hide or record is not None:
             return
         enabled = anr_dialog()

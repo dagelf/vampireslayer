@@ -52,6 +52,12 @@ class NotRespondingTests(unittest.TestCase):
         self.assertEqual(self.option, {'bool': True})
         self.assertFalse(any(self.directory.glob('vampireslayer-*/anr.json')))
 
+    def test_turning_off_hiding_restores_dialog_while_paused(self):
+        self.cycle(True)
+        self.assertEqual(self.option, {'bool': False})
+        self.cycle(True, hide=False)
+        self.assertEqual(self.option, {'bool': True})
+
     def test_user_who_turned_it_off_keeps_it_off(self):
         self.option = {'bool': False}
         self.cycle(True)
@@ -431,7 +437,7 @@ class DesktopTests(unittest.TestCase):
             config.write_text('idle_minutes=23')
             for extra, minutes in (([], 23), (['--minutes', '5'], 5)):
                 argv = ['background-suspend', 'run', '--config', str(config), *extra]
-                with mock.patch.object(sys, 'argv', argv), mock.patch.object(app, 'watch') as watch, \
+                with mock.patch.object(sys, 'argv', argv), mock.patch.object(app, 'watch', return_value=None) as watch, \
                      mock.patch.object(signal, 'signal'):
                     self.assertEqual(app.main(), 0)
                     self.assertEqual(watch.call_args.args[0], minutes * 60)

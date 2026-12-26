@@ -114,7 +114,7 @@ icon_style = "banner"
 | 19 | `night-candle` | Night Candle |
 | 20 | `fanged-skull` | Fanged Skull |
 
-Save and cycle the mode to apply the icon setting. Existing configs without this
+Save to apply the icon setting immediately. Existing configs without this
 key use the banner symbols: monitor for Watching, gamepad for Gaming, and crescent
 moon for Suspended. All seven designs have Watching, Gaming and Suspended poses.
 The [icon review gallery](https://github.com/dagelf/vampireslayer/blob/master/docs/icon-review.html) shows the numbered designs.
@@ -213,8 +213,7 @@ to four starts per minute. If recovery fails, check the journal and retry
 `./background-suspend resume` after correcting the cause.
 
 The service entry is kept across ordinary QML hot reloads. After updating QML code,
-run `omarchy-restart-shell` so cached components are replaced. For policy changes,
-reselect Watching or Gaming, or restart `vampireslayer.service`.
+run `omarchy-restart-shell` so cached components are replaced. Policy edits take effect on save.
 
 ## Your policy, preserved across plugin updates
 
@@ -226,7 +225,14 @@ mkdir -p ~/.config/vampireslayer
 cp -n ~/.config/omarchy/plugins/dagelf.vampireslayer/background-suspend.toml ~/.config/vampireslayer/
 ```
 
-Edit `~/.config/vampireslayer/background-suspend.toml`, then reselect an active mode or restart the service.
+Save `~/.config/vampireslayer/background-suspend.toml` to apply changes immediately.
+Watching and Gaming use inotify for both ordinary saves and atomic replacement.
+An invalid edit leaves the previous policy in effect. Check
+`journalctl --user -u vampireslayer.service -f` for reloads and errors.
+Changing the idle interval, inhibitor subscription or media monitoring
+rebuilds the affected watchers and releases existing pauses first.
+Other edits re-evaluate paused apps without resetting the idle timer.
+A suspended plugin stays suspended. An explicit `--config` watches only that file.
 `XDG_CONFIG_HOME` is respected. Both plugin and CLI prefer this user copy when it
 exists; an explicit `--config` selects a different file. Uninstalling the plugin
 preserves your policy.
@@ -355,8 +361,7 @@ of the current idle state. It marks apps on screen as `keep: on screen`.
 
 ## Defaults and exceptions
 
-Use [`background-suspend.toml`](background-suspend.toml) as the policy reference. Restart the watcher after
-editing your user policy. Patterns are case-insensitive shell globs, not regular expressions.
+Use [`background-suspend.toml`](background-suspend.toml) as the policy reference. Save to reload your policy. Patterns are case-insensitive shell globs, not regular expressions.
 
 | Setting | Default and meaning |
 | --- | --- |
@@ -534,7 +539,7 @@ suspend = ["firefox", "firefox-esr"]
 detect_electron = false
 ```
 
-Restart your chosen watcher to apply it. Both setups keep the media exemptions,
+Save the file to apply it. Both setups keep the media exemptions,
 ignore list, and optional worker exceptions available.
 
 ## Roadmap

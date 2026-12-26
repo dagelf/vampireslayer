@@ -7,7 +7,7 @@ No input contents are stored. Requires Python 3.11+ and Linux pidfds.
 """
 import argparse
 import ctypes
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass
 from fnmatch import fnmatchcase
 import json
 import os
@@ -21,12 +21,12 @@ import stat
 import subprocess
 import sys
 import time
-import tomllib
 
 from app_freezer import app_scope, freeze_family
 from desktop import (DesktopSockets, inhibitor_apps, inhibitor_matches, omarchy_idle_status,
                      visible_clients)
 from suspension import transition
+from vs_policy import Policy, PolicyWatch, load_policy
 
 SERVICE = 'background-suspend.service'
 XSOCKETS = Path('/tmp/.X11-unix')
@@ -36,69 +36,6 @@ USER_CONFIG = Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home() / '.config'
 
 def matches(patterns, names):
     return any(fnmatchcase(name.lower(), pattern.lower()) for name in names for pattern in patterns)
-
-
-@dataclass
-class Policy:
-    suspend: list
-    ignore: list
-    suspend_media: list
-    background_workers: list
-    detect_electron: bool = True
-    worker_exceptions: bool = False
-    icon_style: str = 'banner'
-    idle_minutes: int = 15
-    # Watching never pauses an app with a window you can see.
-    protect_visible: bool = True
-    # Gaming pauses apps hidden this long, except these, even while you play.
-    gaming_seconds: int = 30
-    gaming_ignore: list = field(default_factory=lambda: ['discord*', 'vesktop'])
-    # Also log every app kept running, with the reason.
-    debug: bool = False
-    # Off: keyboard/mouse input alone decides idle, and app keep-awake requests
-    # are overridden. On: compositor inhibitors pause the idle countdown and,
-    # under Omarchy, Stay Awake and ScreenSaver inhibits keep apps running.
-    respect_inhibitors: bool = False
-    # Hide Hyprland's "not responding" dialog while apps are paused.
-    hide_not_responding: bool = True
-    # Set by --omarchy at run time, never from TOML.
-    omarchy: bool = field(default=False, metadata={'runtime': True})
-
-    @property
-    def needs_media(self):
-        return '*' not in self.suspend_media
-
-
-def load_policy(path=CONFIG):
-    with Path(path).open('rb') as stream:
-        data = tomllib.load(stream)
-    if 'gaming' in data:
-        # Before 1.4.0 Gaming paused only listed apps; it now pauses all but gaming_ignore.
-        print('Ignoring obsolete setting "gaming"; see gaming_ignore', file=sys.stderr)
-        del data['gaming']
-    allowed = {f.name for f in fields(Policy) if not f.metadata.get('runtime')}
-    if data.keys() - allowed:
-        raise ValueError(f'Unknown config keys: {sorted(data.keys() - allowed)}')
-    for key in ('suspend', 'ignore', 'suspend_media', 'background_workers', 'gaming_ignore'):
-        if key not in data and key == 'gaming_ignore':
-            continue  # Keep the default.
-        value = data.get(key, [])
-        if not isinstance(value, list) or any(not isinstance(p, str) or not p.strip() for p in value):
-            raise ValueError(f'{key} must be a list of nonempty glob patterns')
-        data[key] = value
-    for key in ('detect_electron', 'worker_exceptions', 'respect_inhibitors', 'hide_not_responding',
-                'protect_visible', 'debug'):
-        if key in data and type(data[key]) is not bool:
-            raise ValueError(f'{key} must be true or false')
-    if 'icon_style' in data and not isinstance(data['icon_style'], str):
-        raise ValueError('icon_style must be a string')
-    minutes = data.get('idle_minutes', 15)
-    if type(minutes) is not int or not 1 <= minutes <= 71582:
-        raise ValueError('idle_minutes must be an integer between 1 and 71582')
-    seconds = data.get('gaming_seconds', 30)
-    if type(seconds) is not int or not 0 <= seconds <= 86400:
-        raise ValueError('gaming_seconds must be an integer between 0 and 86400')
-    return Policy(**data)
 
 
 @dataclass
@@ -751,7 +688,7 @@ def displays():
     return found
 
 
-def watch(seconds, policy=None, omarchy=False):
+def watch(seconds, policy=None, omarchy=False, config=None):
     policy = policy if policy is not None else load_policy()
     policy.omarchy = policy.omarchy or omarchy
     omarchy = policy.omarchy
@@ -781,6 +718,8 @@ def watch(seconds, policy=None, omarchy=False):
             raise RuntimeError('No X11 sockets or WAYLAND_DISPLAY; start from your graphical session')
         with selectors.DefaultSelector() as selector:
             selector.register(notify, selectors.EVENT_READ)
+            if config:
+                selector.register(config, selectors.EVENT_READ)
             # Recover before checking external services.
             app_signal('SIGCONT', policy=policy)
             if omarchy and policy.respect_inhibitors:
@@ -842,6 +781,23 @@ def watch(seconds, policy=None, omarchy=False):
                 deadlines = [timeout for s in live if media_ready
                              if (timeout := s.idle.timeout()) is not None]
                 ready = selector.select(min(deadlines, default=None))
+                if config and any(key.fileobj is config for key, _ in ready):
+                    updated = config.reload()
+                    if updated is not None:
+                        # Only changes to helper subscriptions need a fresh session.
+                        if (updated.idle_minutes != policy.idle_minutes or
+                                updated.respect_inhibitors != policy.respect_inhibitors or
+                                updated.needs_media != policy.needs_media):
+                            return updated
+                        policy = updated
+                        for fd in worker_fds.values():
+                            selector.unregister(fd)
+                            os.close(fd)
+                        worker_fds.clear()
+                        for session in live:
+                            if media_ready:
+                                session.idle.media_changed()
+                    continue  # Discard stale worker events. Input remains readable.
                 if any(key.fd == notify for key, _ in ready):
                     os.read(notify, 65536)
                     refresh()
@@ -1015,7 +971,7 @@ def lines_from(buffer, data, limit=65536):
     return buffer, lines
 
 
-def gaming_watch(policy, omarchy=False):
+def gaming_watch(policy, omarchy=False, config=None):
     """Decide on media and window events, and at the one moment the next
     hidden app becomes due. Nothing is polled.
 
@@ -1032,6 +988,8 @@ def gaming_watch(policy, omarchy=False):
                 media = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), 'media-watch'],
                                          stdout=subprocess.PIPE, bufsize=0)
                 selector.register(media.stdout, selectors.EVENT_READ, 'media')
+            if config:
+                selector.register(config, selectors.EVENT_READ)
             events = hyprland_events()
             if events is not None:
                 selector.register(events, selectors.EVENT_READ, 'windows')
@@ -1044,6 +1002,15 @@ def gaming_watch(policy, omarchy=False):
                         signal.pause()
                 timeout = None if deadline is None else max(0, deadline - time.monotonic())
                 ready = selector.select(timeout)
+                if config and any(key.fileobj is config for key, _ in ready):
+                    updated = config.reload()
+                    if updated is not None:
+                        if updated.needs_media != policy.needs_media:
+                            return updated
+                        policy = updated
+                        view.delay = policy.gaming_seconds
+                        deadline = gaming_apply(policy, playing, display, view, force=True)
+                    continue
                 changed = not ready  # A deadline passed.
                 for key, _ in ready:
                     if key.data == 'media':
@@ -1105,16 +1072,45 @@ def main():
         if args.action == 'stop':
             app_signal('SIGCONT')
         return result
-    if args.config is None:
-        args.config = USER_CONFIG if USER_CONFIG.exists() else CONFIG
+
+    def read_policy(path):
+        policy = load_policy(path)
+        policy.ignore.extend(args.ignore)
+        policy.suspend_media.extend(args.suspend_media)
+        policy.worker_exceptions |= args.worker_exceptions
+        policy.omarchy = args.omarchy
+        if args.minutes is not None:
+            policy.idle_minutes = args.minutes
+        return policy
+
+    if args.action in ('run', 'gaming-run'):
+        def stop(_signum, _frame):
+            raise SystemExit(0)
+
+        signal.signal(signal.SIGTERM, stop)
+        signal.signal(signal.SIGINT, stop)
+        # Subscribe before reading so a save during startup is never lost.
+        with PolicyWatch(args.config or USER_CONFIG, None if args.config else CONFIG,
+                         read_policy) as config:
+            try:
+                policy = config.initial()
+            except (OSError, ValueError) as error:
+                parser.error(str(error))
+            if args.action == 'gaming-run':
+                app_signal('SIGCONT')
+            while policy is not None:
+                # Returning a new policy tears down the old helpers in finally,
+                # releasing their stops before we re-arm with the new options.
+                if args.action == 'gaming-run':
+                    policy = gaming_watch(policy, args.omarchy, config)
+                else:
+                    policy = watch(policy.idle_minutes * 60, policy, args.omarchy, config)
+        return 0
+
     try:
-        policy = load_policy(args.config)
+        policy = read_policy(args.config or (USER_CONFIG if USER_CONFIG.exists() else CONFIG))
     except (OSError, ValueError) as error:
         parser.error(str(error))
-    policy.ignore.extend(args.ignore)
-    policy.suspend_media.extend(args.suspend_media)
-    policy.worker_exceptions |= args.worker_exceptions
-    policy.omarchy = args.omarchy
     if args.action == 'list':
         try:
             playing = media_snapshot() if policy.needs_media else set()
@@ -1153,18 +1149,6 @@ def main():
                 app_signal('SIGCONT', display)
                 raise
         return result
-
-    def stop(_signum, _frame):
-        raise SystemExit(0)
-
-    signal.signal(signal.SIGTERM, stop)
-    signal.signal(signal.SIGINT, stop)
-    if args.action == 'gaming-run':
-        app_signal('SIGCONT')
-        gaming_watch(policy, args.omarchy)
-    else:
-        watch((args.minutes or policy.idle_minutes) * 60, policy, args.omarchy)
-    return 0
 
 
 if __name__ == '__main__':

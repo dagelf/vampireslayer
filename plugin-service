@@ -5,8 +5,9 @@ import os
 import json
 from pathlib import Path
 import subprocess
-import tomllib
 import tempfile
+
+from vs_policy import CONFIG, PolicyWatch, load_policy
 
 ROOT = Path(__file__).resolve().parent
 UNIT = 'vampireslayer.service'
@@ -20,25 +21,18 @@ def user_config():
     return Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home() / '.config'))) / 'vampireslayer/background-suspend.toml'
 
 
-def settings():
-    path = user_config()
-    if not path.exists():
-        path = ROOT / 'background-suspend.toml'
-    try:
-        with path.open('rb') as stream:
-            data = tomllib.load(stream)
-    except (OSError, ValueError):
-        data = {}
-    style = data.get('icon_style')
-    minutes = data.get('idle_minutes', 15)
-    seconds = data.get('gaming_seconds', 30)
-    keep = data.get('gaming_ignore', ['discord*', 'vesktop'])
-    return dict(iconStyle=style if isinstance(style, str) and style in ICON_STYLES else 'banner',
-                idleMinutes=minutes if type(minutes) is int and 1 <= minutes <= 71582 else 15,
-                gamingSeconds=seconds if type(seconds) is int and 0 <= seconds <= 86400 else 30,
-                gamingIgnore=[p for p in keep if isinstance(p, str)] if isinstance(keep, list) else [],
-                protectVisible=data.get('protect_visible', True) is not False,
-                respectInhibitors=data.get('respect_inhibitors') is True)
+def settings(policy=None):
+    if policy is None:
+        path = user_config()
+        try:
+            policy = load_policy(path if path.exists() else CONFIG)
+        except (OSError, ValueError):
+            policy = load_policy(CONFIG)
+    style = policy.icon_style
+    return dict(iconStyle=style if style in ICON_STYLES else 'banner',
+                idleMinutes=policy.idle_minutes, gamingSeconds=policy.gaming_seconds,
+                gamingIgnore=policy.gaming_ignore, protectVisible=policy.protect_visible,
+                respectInhibitors=policy.respect_inhibitors)
 
 
 def icon_style():
@@ -130,7 +124,7 @@ def observe():
             if error.get_dbus_name() not in (name + '.NoSuchUnit', 'org.freedesktop.DBus.Error.UnknownObject'):
                 raise
             state = {'mode': 'suspended', 'activeState': 'inactive'}
-        state.update(settings(), automatic=automatic())
+        state.update(settings(config.current), automatic=automatic())
         if state['activeState'] == 'failed' or (state['activeState'] == 'inactive' and state['automatic']):
             state['mode'] = 'failed'
         if state != last:
@@ -161,9 +155,24 @@ def observe():
     for event in ('UnitNew', 'UnitRemoved'):
         bus.add_signal_receiver(unit_changed, signal_name=event,
                                 dbus_interface=name + '.Manager', bus_name=name)
+
+    def saved(_fd, _condition):
+        if config.reload() is not None:
+            changed()
+        return True
+
     manager.Subscribe()
-    publish()
-    loop.run()
+    with PolicyWatch(user_config(), CONFIG, log=False) as config:
+        try:
+            config.initial()
+        except (OSError, ValueError):
+            pass  # Keep observing so correcting a broken file updates the widget.
+        source = GLib.io_add_watch(config.fileno(), GLib.PRIORITY_DEFAULT, GLib.IO_IN, saved)
+        try:
+            publish()
+            loop.run()
+        finally:
+            GLib.source_remove(source)
     if failure:
         raise RuntimeError(str(failure[0]))
 
