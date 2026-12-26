@@ -47,16 +47,26 @@ BarWidget {
         // The bar forwards single clicks through WidgetButton, but propagates
         // composed double-clicks to the widget's MouseAreas. Accept that event
         // here so it does not reach the bar's transparency gesture beneath us.
+        // Qt reports a double-click on the second press. Open the editor only
+        // once the button is up: a window opening mid-click can leave the bar
+        // tracking a drag, and a drag let go off the bar removes the widget.
         MouseArea {
+            property bool editOnRelease: false
             anchors.fill: parent
             acceptedButtons: Qt.LeftButton
             propagateComposedEvents: true
             onClicked: function(mouse) { mouse.accepted = false; }
             onDoubleClicked: function(mouse) {
                 click.stop();
-                if (root.service) root.service.editConfig();
+                editOnRelease = true;
                 mouse.accepted = true;
             }
+            onReleased: function(mouse) {
+                if (!editOnRelease) return;
+                editOnRelease = false;
+                if (root.service && containsMouse) root.service.editConfig();
+            }
+            onCanceled: editOnRelease = false
         }
         Text {
             anchors.centerIn: parent
