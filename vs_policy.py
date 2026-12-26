@@ -14,18 +14,17 @@ CONFIG = Path(__file__).with_name('background-suspend.toml')
 class Policy:
     suspend: list
     ignore: list
-    suspend_media: list
+    protect_media: list
     background_workers: list
     detect_electron: bool = True
     worker_exceptions: bool = False
     icon_style: str = 'banner'
-    idle_minutes: int = 15
-    # Watching never pauses an app with a window you can see.
-    protect_visible: bool = True
+    idle_minutes: int = 1
+    protect_visible: bool = False
     # Gaming pauses apps hidden this long, except these, even while you play.
     gaming_seconds: int = 30
-    gaming_ignore: list = field(default_factory=lambda: ['discord*', 'vesktop'])
-    # Also log every app kept running, with the reason.
+    gaming_ignore: list = field(default_factory=list)
+    # Extra process discovery and media details. Decisions always go to the log.
     debug: bool = False
     # Off: keyboard/mouse input alone decides idle, and app keep-awake requests
     # are overridden. On: compositor inhibitors pause the idle countdown and,
@@ -38,12 +37,15 @@ class Policy:
 
     @property
     def needs_media(self):
-        return '*' not in self.suspend_media
+        return bool(self.protect_media)
 
 
 def load_policy(path=CONFIG):
     with Path(path).open('rb') as stream:
         data = tomllib.load(stream)
+    if 'suspend_media' in data:
+        raise ValueError('Replace suspend_media with protect_media. Use [] to pause even during '
+                         'playback or ["*"] to keep every playing app running.')
     if 'gaming' in data:
         # Before 1.4.0 Gaming paused only listed apps; it now pauses all but gaming_ignore.
         print('Ignoring obsolete setting "gaming"; see gaming_ignore', file=sys.stderr)
@@ -51,7 +53,7 @@ def load_policy(path=CONFIG):
     allowed = {f.name for f in fields(Policy) if not f.metadata.get('runtime')}
     if data.keys() - allowed:
         raise ValueError(f'Unknown config keys: {sorted(data.keys() - allowed)}')
-    for key in ('suspend', 'ignore', 'suspend_media', 'background_workers', 'gaming_ignore'):
+    for key in ('suspend', 'ignore', 'protect_media', 'background_workers', 'gaming_ignore'):
         if key not in data and key == 'gaming_ignore':
             continue  # Keep the default.
         value = data.get(key, [])
@@ -64,7 +66,7 @@ def load_policy(path=CONFIG):
             raise ValueError(f'{key} must be true or false')
     if 'icon_style' in data and not isinstance(data['icon_style'], str):
         raise ValueError('icon_style must be a string')
-    minutes = data.get('idle_minutes', 15)
+    minutes = data.get('idle_minutes', 1)
     if type(minutes) is not int or not 1 <= minutes <= 71582:
         raise ValueError('idle_minutes must be an integer between 1 and 71582')
     seconds = data.get('gaming_seconds', 30)
@@ -151,5 +153,6 @@ class PolicyWatch:
         self.current = policy
         if self.log:
             print(f'Reloaded {path} (idle_minutes={policy.idle_minutes}, '
-                  f'protect_visible={policy.protect_visible}, debug={policy.debug})', file=sys.stderr, flush=True)
+                  f'protect_visible={policy.protect_visible}, protect_media={policy.protect_media!r}, '
+                  f'debug={policy.debug})', file=sys.stderr, flush=True)
         return policy

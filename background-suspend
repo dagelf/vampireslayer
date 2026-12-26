@@ -1,8 +1,8 @@
 #!/usr/bin/python3
 """Suspend idle browser and Electron app families on X11/VNC and Wayland.
 
-Configure defaults and exceptions in background-suspend.toml. Only MPRIS Playing
-counts as media playback. X11 ignores XTEST; Wayland uses compositor idle events.
+Configure defaults and exceptions in background-suspend.toml. Playback protection is opt-in
+and requires MPRIS Playing. X11 ignores XTEST; Wayland uses compositor idle events.
 No input contents are stored. Requires Python 3.11+ and Linux pidfds.
 """
 import argparse
@@ -250,6 +250,8 @@ def exemption(root, members, policy, playing, view=None, vetoes=None):
     gaming = view is not None and view.gaming
     if any(p.scope and p.scope != root.scope for p in members):
         return 'multiple displays'
+    if matches(('Hyprland', 'Xorg', 'Xwayland', 'quickshell', 'qs', 'systemd'), names):
+        return 'desktop or session manager'
     if matches(policy.ignore, names):
         return 'ignored'
     if gaming and matches(policy.gaming_ignore, names):
@@ -267,7 +269,7 @@ def exemption(root, members, policy, playing, view=None, vetoes=None):
         return 'keeping screen awake'
     if policy.worker_exceptions and any(matches(policy.background_workers, p.worker_names) for p in members):
         return 'background worker'
-    if not matches(policy.suspend_media, root.names):
+    if matches(policy.protect_media, root.names):
         if playing is None:
             return 'media unknown'
         if any(p.pid in playing for p in members):
@@ -279,7 +281,8 @@ def exemption(root, members, policy, playing, view=None, vetoes=None):
 
 def app_name(proc):
     """The command name, as ps shows it: chrome, slack, firefox."""
-    return Path(proc.argv[0].split(' ', 1)[0]).name or Path(proc.exe).name
+    name = Path(proc.argv[0].split(' ', 1)[0]).name or Path(proc.exe).name
+    return re.sub(r'[^a-zA-Z0-9._+@-]', '_', name)[:80] or '?'
 
 
 def descendants(processes, root_pid):
@@ -319,43 +322,50 @@ def app_signal(name, display=None, playing=None, policy=None, worker_watch=None,
     # A resume needs no config, process scan, surviving parent or display socket.
     with transition(display) as journal:
         if name == 'SIGCONT':
+            journal.activity = 'active'
             return
+        journal.activity = 'gaming' if view and view.gaming else 'idle'
         policy = policy if policy is not None else load_policy()
         journal.hide_not_responding = policy.hide_not_responding
         vetoes = inhibitor_vetoes(policy)
-        if vetoes == KEEP_ALL:
-            return  # The transition releases anything frozen earlier.
         if view is None and policy.protect_visible:
             # Only this desktop's windows are known; other X displays are not.
             view = View(visible=visible_clients() if own_display(display) else None)
-        before = journal.paused_apps()
         pending = []  # (record key, pidfd), signalled after one journal write.
         stopped_roots = []  # Per-PID families, rechecked for late children.
-        sizes = {}
         try:
-            families = app_families(process_snapshot(), policy, display)
+            skipped = []
+            families = app_families(process_snapshot(), policy, display, skipped)
+            for proc in skipped:
+                print(f'Kept {app_name(proc)} (PID {proc.pid}): unknown display', flush=True)
             if interrupted is not None and interrupted():
+                journal.activity = 'active'
                 print('Input arrived; pause abandoned', flush=True)
                 return
-            for root, members, _ in families:
-                reason = exemption(root, members, policy, playing, view, vetoes)
+            for root, members, source in families:
+                if policy.debug:
+                    print(f'Found {app_name(root)} (PID {root.pid}) via {source}, {len(members)} processes',
+                          flush=True)
+                reason = ('Stay Awake or inhibitor status unavailable' if vetoes == KEEP_ALL else
+                          exemption(root, members, policy, playing, view, vetoes))
                 if reason == 'background worker' and worker_watch is not None:
                     for proc in members:
                         if matches(policy.background_workers, proc.worker_names):
                             worker_watch(proc)
                 if reason:
-                    if policy.debug:
-                        print(f'Kept {app_name(root)} (PID {root.pid}): {reason}', flush=True)
+                    if reason in ('playing', 'media unknown'):
+                        reason += ' (protect_media)'
+                    print(f'Kept {app_name(root)} (PID {root.pid}): {reason}', flush=True)
                     continue
                 app = app_name(root)
-                sizes[app] = sizes.get(app, 0) + len(members)
                 try:
                     root_fd = pin(root)
                 except (FileNotFoundError, ProcessLookupError, PermissionError):
+                    print(f'Skipped {app} (PID {root.pid}): exited or inaccessible', flush=True)
                     continue
                 try:
                     scoped = freeze_family(root.pid, [p.pid for p in members], True,
-                                           lambda path: journal.claim_scope(path, root.scope, app))
+                                           lambda path: journal.claim_scope(path, root.scope, app, len(members)))
                 except (FileNotFoundError, ProcessLookupError):
                     os.close(root_fd)
                     continue
@@ -382,6 +392,10 @@ def app_signal(name, display=None, playing=None, policy=None, worker_watch=None,
                         pending.append((key, fd))
             # Publish every target before signalling, so even SIGKILL cannot lose one.
             if interrupted is not None and interrupted():
+                for key, _ in pending:
+                    journal.discard(key)
+                journal.keep.clear()
+                journal.activity = 'active'
                 print('Input arrived; pause abandoned', flush=True)
                 return
             journal.commit()
@@ -415,12 +429,6 @@ def app_signal(name, display=None, playing=None, policy=None, worker_watch=None,
                 journal.commit()
                 failed += signal_pending(journal, late)
             journal.commit()
-            newly = journal.paused_apps() - before
-            if newly:
-                print('Paused: ' + ', '.join(f'{app} ({sizes.get(app, 0)} processes)'
-                                             for app in sorted(newly)), flush=True)
-            elif not journal.records and not (view is not None and view.next_deadline):
-                print('Nothing to pause', flush=True)
             if failed:
                 raise failed[0]
         finally:
@@ -576,7 +584,7 @@ class Idle:
     def expire(self):
         if not self.paused and self.timeout() == 0:
             self.paused = True  # Cleanup must resume even if signalling fails.
-            print(f'{self.label}: idle', flush=True)
+            print(f'{self.label}: idle after {self.seconds:g}s', flush=True)
             self.send('SIGSTOP')
 
     def media_changed(self):
@@ -740,7 +748,8 @@ def watch(seconds, policy=None, omarchy=False, config=None):
                     selector.register(fd, selectors.EVENT_READ, ('worker', identity))
 
             def send(name, display, playing, interrupted=None):
-                app_signal(name, display, playing, policy, watch_worker, interrupted=interrupted)
+                app_signal(name, display, playing if media_ready else None, policy, watch_worker,
+                           interrupted=interrupted)
 
             def disconnect(session):
                 if not session.process.stdout.closed:
@@ -778,7 +787,7 @@ def watch(seconds, policy=None, omarchy=False, config=None):
             refresh()
             while True:
                 live = [s for s in sessions.values() if s.ready and not s.process.stdout.closed]
-                deadlines = [timeout for s in live if media_ready
+                deadlines = [timeout for s in live
                              if (timeout := s.idle.timeout()) is not None]
                 ready = selector.select(min(deadlines, default=None))
                 if config and any(key.fileobj is config for key, _ in ready):
@@ -795,8 +804,7 @@ def watch(seconds, policy=None, omarchy=False, config=None):
                             os.close(fd)
                         worker_fds.clear()
                         for session in live:
-                            if media_ready:
-                                session.idle.media_changed()
+                            session.idle.media_changed()
                     continue  # Discard stale worker events. Input remains readable.
                 if any(key.fd == notify for key, _ in ready):
                     os.read(notify, 65536)
@@ -821,20 +829,14 @@ def watch(seconds, policy=None, omarchy=False, config=None):
                             raise ValueError('Oversized media update')
                         if lines:
                             pids = parse_media(lines[-1])
-                            if pids is None:
-                                # Unknown is not Playing. Wait for a valid snapshot,
-                                # releasing suspensions without extending idle time.
-                                media_ready = False
-                                for session in live:
-                                    if not session.process.stdout.closed:
-                                        session.idle.resume()
-                                continue
-                            changed = playing != set(pids)
+                            # An unknown snapshot protects only selected media apps.
+                            changed = media_ready != (pids is not None) or playing != set(pids or ())
                             playing.clear()
-                            playing.update(pids)
-                            media_ready = True
+                            playing.update(pids or ())
+                            media_ready = pids is not None
                             if changed:
-                                print(f'Media-playing app PIDs: {sorted(playing)}', flush=True)
+                                if policy.debug:
+                                    print(f'Media-playing app PIDs: {pids}', flush=True)
                                 for session in live:
                                     if not session.process.stdout.closed:
                                         session.idle.media_changed()
@@ -852,7 +854,7 @@ def watch(seconds, policy=None, omarchy=False, config=None):
                             raise RuntimeError(f'{session.display}: idle monitoring lost') from error
                         print(f'{session.display}: {error}; resumed.', flush=True)
                 for session in live:
-                    if media_ready and not session.process.stdout.closed:
+                    if not session.process.stdout.closed:
                         session.idle.expire()
     finally:
         for session in sessions.values():
@@ -1052,8 +1054,8 @@ def main():
                         help='Running under Omarchy; with respect_inhibitors, honor Stay Awake and app inhibits')
     parser.add_argument('--config', type=Path, default=None, help='Policy TOML (default: user config, then beside script)')
     parser.add_argument('--ignore', action='append', default=[], metavar='GLOB', help='Add an ignore pattern')
-    parser.add_argument('--suspend-media', nargs='?', const='*', action='append', default=[], metavar='GLOB',
-                        help='Suspend even with media, for GLOB or all apps when omitted')
+    parser.add_argument('--protect-media', action='append', default=[], metavar='GLOB',
+                        help='Spare matching app roots during MPRIS playback (repeatable)')
     parser.add_argument('--worker-exceptions', action='store_true', help='Enable configured background-worker exceptions')
     args = parser.parse_args()
     if args.minutes is not None and not 1 <= args.minutes <= 71582:
@@ -1064,7 +1066,7 @@ def main():
     if args.action == 'media-watch':
         return media_watch()
     if args.action in ('start', 'stop', 'status') and (
-            args.ignore or args.suspend_media or args.worker_exceptions or args.config is not None or args.minutes is not None or args.omarchy):
+            args.ignore or args.protect_media or args.worker_exceptions or args.config is not None or args.minutes is not None or args.omarchy):
         parser.error('Service controls use its installed unit and config; use policy options with run/list/gaming/resume')
     if args.action in ('stop', 'status'):
         command = ['disable', '--now'] if args.action == 'stop' else ['status', '--no-pager']
@@ -1076,7 +1078,7 @@ def main():
     def read_policy(path):
         policy = load_policy(path)
         policy.ignore.extend(args.ignore)
-        policy.suspend_media.extend(args.suspend_media)
+        policy.protect_media.extend(args.protect_media)
         policy.worker_exceptions |= args.worker_exceptions
         policy.omarchy = args.omarchy
         if args.minutes is not None:
@@ -1124,6 +1126,8 @@ def main():
         view = View(visible=visible_clients()) if policy.protect_visible else None
         if view is not None and view.visible is None:
             print('Windows on screen: unknown, so none are protected')
+        print('Playback protection: ' + (', '.join(policy.protect_media) or 'off'))
+        print('Visible window protection: ' + ('on' if policy.protect_visible else 'off'))
         print('PID\tDISPLAY\tAPP\tPROCESSES\tIDLE DECISION')
         skipped = []
         for root, members, source in app_families(process_snapshot(), policy, skipped=skipped):

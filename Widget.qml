@@ -7,6 +7,15 @@ BarWidget {
     property var shell: null
     readonly property var service: shell ? shell.serviceFor(moduleName) : (bar && bar.shell ? bar.shell.serviceFor(moduleName) : null)
     readonly property string mode: service ? service.mode : "suspended"
+    readonly property bool available: !!service && service.initialized && mode !== "failed"
+    readonly property bool paused: available && service.activity === "paused"
+    readonly property bool idle: available && mode === "watching" && service.activity === "idle"
+    readonly property string details: !available || mode === "suspended" ? ""
+        : (paused ? "\nPaused " + service.pausedProcesses + " processes across " + service.pausedApps.join(", ")
+            : idle ? "\nIdle with no apps paused. See the journal for reasons." : "")
+            + (service.ignore.length ? "\nAlways running in both modes — " + service.ignore.join(", ") : "")
+            + (service.protectMedia.length ? "\nProtected during playback — " + service.protectMedia.join(", ")
+                : "\nPlayback protection off. Media monitoring off.")
     readonly property string label: !service || !service.initialized ? "Status unavailable"
         : mode === "failed" ? "Slayer failed" : service.busy ? "Changing mode"
         : mode === "gaming" ? "Gaming mode" : mode === "watching" ? "Slayer watching" : "Slayer suspended"
@@ -31,11 +40,10 @@ BarWidget {
         fixedWidth: root.barSize
         fixedHeight: root.barSize
         dimmed: root.mode === "suspended"
-        tooltipText: "Vampire Slayer — " + root.label + "\n" + root.operation
+        tooltipText: ("Vampire Slayer — " + root.label + root.details + "\n" + root.operation
             + "\nClick: Watching → Gaming → Suspended"
             + "\nDouble-click or right-click: edit TOML"
-            + "\nIgnore/media rules apply."
-            + (root.service && root.service.error ? "\n" + root.service.error : "")
+            + (root.service && root.service.error ? "\n" + root.service.error : "")).replace(/</g, "‹").replace(/>/g, "›")
         // WidgetButton registers with Omarchy's bar drag/click routing.
         // Delay a single click so a double-click never changes modes first.
         onPressed: function(buttonCode) {
@@ -72,13 +80,14 @@ BarWidget {
         }
         Text {
             anchors.centerIn: parent
-            visible: root.mode === "failed" || !root.service || !root.service.initialized
-            text: "!"
+            visible: !root.available || root.paused || root.idle
+            textFormat: Text.PlainText
+            text: !root.available ? "!" : root.paused ? "Ⅱ" : "○"
             font.bold: true
             color: root.bar ? root.bar.foreground : "white"
         }
         PixelVampire {
-            visible: root.mode !== "failed" && !!root.service && root.service.initialized
+            visible: root.available && !root.paused && !root.idle
             anchors.centerIn: parent
             width: Math.max(16, Math.floor((root.barSize - 8) / 16) * 16)
             height: width

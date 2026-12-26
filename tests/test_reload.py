@@ -15,7 +15,7 @@ class ReloadTests(unittest.TestCase):
     def setUp(self):
         self.base = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.path = self.base / 'settings.toml'
-        self.path.write_text('idle_minutes=1\nsuspend_media=["*"]\n')
+        self.path.write_text('idle_minutes=1\nprotect_media=[]\nprotect_visible=true\n')
         self.config = self.enterContext(PolicyWatch(self.path))
         self.policy = self.config.initial()
 
@@ -68,9 +68,9 @@ class ReloadTests(unittest.TestCase):
             calls.append((name, policy.protect_visible))
             if name == 'SIGSTOP':
                 if policy.protect_visible:
-                    self.path.write_text('idle_minutes=1\nsuspend_media=["*"]\nprotect_visible=false')
+                    self.path.write_text('idle_minutes=1\nprotect_media=[]\nprotect_visible=false')
                 else:
-                    self.path.write_text('idle_minutes=2\nsuspend_media=["*"]')
+                    self.path.write_text('idle_minutes=2\nprotect_media=[]')
 
         def session(*args):
             return app.WaylandSession(*args)
@@ -94,9 +94,9 @@ class ReloadTests(unittest.TestCase):
         def apply(policy, playing, display, view, force):
             calls.append((view.delay, force))
             if len(calls) == 1:
-                self.path.write_text('gaming_seconds=4\nsuspend_media=["*"]')
+                self.path.write_text('gaming_seconds=4\nprotect_media=[]')
             else:
-                self.path.write_text('gaming_seconds=4\nsuspend_media=[]')
+                self.path.write_text('gaming_seconds=4\nprotect_media=["*"]')
 
         with mock.patch.object(app, 'gaming_display', return_value=':reload'), \
              mock.patch.object(app, 'hyprland_events', return_value=None), \
@@ -107,6 +107,30 @@ class ReloadTests(unittest.TestCase):
         self.assertTrue(updated.needs_media)
         send.assert_called_once_with('SIGCONT', ':reload')
 
+    def test_save_starts_and_stops_media_monitor_without_polling(self):
+        sockets = self.base / 'sockets'
+        sockets.mkdir()
+        read, write = os.pipe()
+        self.addCleanup(os.close, write)
+        media = mock.Mock(stdout=self.enterContext(os.fdopen(read, 'rb', buffering=0)))
+        with mock.patch.dict(os.environ, {'WAYLAND_DISPLAY': ''}), \
+             mock.patch.object(app, 'XSOCKETS', sockets), \
+             mock.patch.object(app, 'app_signal'), \
+             mock.patch.object(app.subprocess, 'Popen', return_value=media) as start:
+            self.path.write_text('protect_media=["*"]')
+            enabled = app.watch(60, self.policy, config=self.config)
+            start.assert_not_called()
+            self.assertTrue(enabled.needs_media)
+            self.path.write_text('protect_media=[]')
+            disabled = app.watch(60, enabled, config=self.config)
+            start.assert_called_once()
+            self.assertEqual(start.call_args.args[0][-1], 'media-watch')
+            media.terminate.assert_called_once()
+            self.assertFalse(disabled.needs_media)
+            self.path.write_text('idle_minutes=2')
+            app.watch(60, disabled, config=self.config)
+            start.assert_called_once()
+
     def test_cli_overrides_survive_reload(self):
         def watch(seconds, policy, omarchy, config):
             self.path.write_text('idle_minutes=3\nignore=["slack"]')
@@ -115,10 +139,10 @@ class ReloadTests(unittest.TestCase):
             self.assertEqual(updated.ignore, ['slack', 'code'])
             self.assertTrue(updated.omarchy)
             self.assertTrue(updated.worker_exceptions)
-            self.assertEqual(updated.suspend_media, ['chrome'])
+            self.assertEqual(updated.protect_media, ['chrome'])
 
         argv = ['background-suspend', 'run', '--config', str(self.path), '--minutes', '7',
-                '--ignore', 'code', '--worker-exceptions', '--omarchy', '--suspend-media', 'chrome']
+                '--ignore', 'code', '--worker-exceptions', '--omarchy', '--protect-media', 'chrome']
         with mock.patch.object(sys, 'argv', argv), mock.patch.object(app, 'watch', side_effect=watch), \
              mock.patch.object(app.signal, 'signal'):
             self.assertEqual(app.main(), 0)

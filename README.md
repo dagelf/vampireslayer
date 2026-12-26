@@ -15,27 +15,23 @@ suspends idle Chrome, Chromium, Firefox, Opera, Brave, and Electron app families
 then resumes them when you return to the keyboard or mouse. Your tabs and windows
 stay open; unnecessary background CPU work stops while the apps are suspended.
 
-**Less background CPU work. More battery for what you actually want to do.**
-Pausing idle apps can reduce power consumption and help extend laptop battery life,
-including while you watch a film or listen to music. **Detected audio/video keeps
-playing by default, and allowed apps on your ignore list keep running.** Gaming
-mode pauses apps you are not looking at while you play, and your media continues.
-Media exemptions follow actual MPRIS `Playing` status.
+**After one minute without input, Watching pauses every eligible app, including
+visible browsers and apps playing music or video.** Keyboard or mouse input
+resumes them. This can interrupt calls, downloads and builds. Set explicit
+exceptions for anything that must stay running.
 
-An **Omarchy plugin for Hyprland**, with automatic Wayland and X11/VNC support.
-Keep detected music and video playing, choose an ignore list for apps that must
-stay awake, or suspend even with media. Optional background-worker exceptions
-let you preserve builds and other jobs. They are off by default. No polling
-loop, browser extension or second Quickshell instance is required: every
-decision is triggered by an idle, input, media or window event.
+This local update to 1.4.0 keeps the configured browser and Electron targets.
+Session processes, the controller and families that cannot safely be assigned
+to one display are excluded. Gaming still pauses only off-screen apps.
+All optional exemptions start empty or disabled. Save your TOML to reload it.
 
-**What changed in 1.4.0:** Watching never pauses an app you can see
-(`protect_visible`). Gaming is redesigned: it pauses every eligible app off
-screen for `gaming_seconds` (30 s) except `gaming_ignore` (Discord), and
-resumes an app as soon as you switch to it. Apps alone in their systemd scope
-pause in one step. Input that arrives during a pause cancels it. The log names
-each app paused and resumed (`debug` adds the ones kept, and why). The obsolete
-`gaming` list is ignored.
+**Migrating an existing policy** — Replace the old `suspend_media` key before
+starting the updated watcher. Use `protect_media = []` for the new default or
+`protect_media = ["*"]` to preserve the old blanket playback exemption.
+For selective protection, name the apps to keep playing. The old list named
+the apps to pause, so copying it would reverse the intent. The old key causes
+a validation error. Check existing values of `idle_minutes`, `protect_visible`
+and `gaming_ignore` too. Explicit values override the new defaults.
 
 **What changed in 1.3.2:** Hyprland's "not responding" dialog no longer pops
 up for paused apps (`hide_not_responding`), and the tooltip is shorter.
@@ -60,13 +56,13 @@ Hover for the current state, what it does, and the next action.
 
 | Mode | What happens |
 | --- | --- |
-| **Slayer watching** | When you have been away for 15 minutes (no keyboard or mouse input, `idle_minutes`), pause every eligible app you cannot see. Apps with a window on screen keep running (`protect_visible`). Input resumes everything. Set `respect_inhibitors = true` to honor keep-awake requests. |
-| **Gaming mode** | While you play, pause every eligible app none of whose windows has been on screen for 30 seconds (`gaming_seconds`). Switching to a paused app resumes it at once. Apps in `gaming_ignore` (Discord and Vesktop by default) keep running. |
+| **Slayer watching** | Pause eligible apps after 1 minute without keyboard or mouse input. Input resumes them. |
+| **Gaming mode** | Pause eligible apps after 30 seconds off screen. Showing the app resumes it. Both ignore lists start empty. |
 | **Slayer suspended** | Resume the apps and turn automatic suspension off. The vampire stays in the bar, ready to wake up. |
 
 "On screen" means a window on a workspace that some monitor is showing,
 including a shown special workspace, or a pinned window. A window anywhere in
-an app's process family protects the whole family. Windows behind a fullscreen
+an app's process family protects it in Gaming or with `protect_visible = true`. Windows behind a fullscreen
 game on the same workspace still count as on screen.
 
 Gaming applies the same eligibility, `ignore`, media and keep-awake rules as
@@ -90,7 +86,10 @@ starts a fresh idle interval. Suspended survives a new login.
 The preference is stored in `$XDG_STATE_HOME/vampireslayer/mode` (normally
 `~/.local/state/vampireslayer/mode`). Gaming never starts automatically at login.
 An exclamation mark indicates failed or unavailable service status. Hover for details.
-Click again after editing your policy to re-enter an active mode and apply it.
+The normal mode icon means no recorded pauses. **Ⅱ** indicates paused apps.
+**○** means Watching reached the idle threshold with nothing paused.
+Hover for the names, process count and active exceptions. The journal shows
+why apps were kept running. These counts come from the latest pause decision.
 
 **Double-click or right-click the vampire to edit your TOML.** A double-click opens
 the editor without switching modes. Single-click waits for the desktop's
@@ -128,7 +127,7 @@ omarchy bar set dagelf.vampireslayer colorIcons false --json
 ```
 
 <details>
-<summary>See Vampire Slayer running in Omarchy</summary>
+<summary>Earlier 1.4.0 screenshot, before the new tooltip and indicators</summary>
 
 ![Monochrome Vampire Slayer icon and Watching tooltip in the live Omarchy desktop](docs/omarchy-watching.png)
 
@@ -263,7 +262,7 @@ PipeWire, audio pause, audio cycle, media hotkeys.
 
 ## Suspension behavior
 
-Watching defaults to 15 minutes of inactivity. Activity resumes that session's apps.
+Watching defaults to one minute of inactivity. Activity resumes that session's apps.
 The Omarchy plugin monitors its own Wayland session and the corresponding XWayland
 display. Standalone Watching can also monitor independent X11/VNC displays.
 Each desktop has its own idle state; all apps on an active desktop stay awake. XTEST-generated input is ignored on
@@ -290,11 +289,12 @@ repeated (up to three times) for children started meanwhile.
 If you come back while a pause is being worked out, it is abandoned before any
 app is stopped (Wayland). Resuming never waits for a scan.
 
-The journal names what happened: `Paused: chrome (16 processes), slack (4
-processes)`, `Resumed: chrome, slack`, or `Nothing to pause`. With
-`debug = true` it also lists every app kept running and why (`on screen`,
-`playing`, `ignored`, ...). Follow it with
-`journalctl --user -u vampireslayer -f`.
+Follow decisions with `journalctl --user -u vampireslayer.service -f`.
+The normal log includes the idle threshold, paused names and process counts,
+totals, resumes and reasons for keeping apps running, even if nothing paused.
+Set `debug = true` for discovery details and changes in playing PIDs.
+The bar observes `activity.json` in the private runtime directory.
+The status IPC exposes `activity`, `pausedApps`, `pausedProcesses` and `protectMedia`.
 
 ## Desktop detection
 
@@ -323,8 +323,8 @@ Browsers ask the desktop to stay awake while a video plays (a "Video Wake
 Lock"), and Omarchy has its own Stay Awake toggle. By default
 (`respect_inhibitors = false`) Vampire Slayer overrides both: it asks the
 compositor for input-only idle events (ext-idle-notify v2
-`get_input_idle_notification`), so only the keyboard and mouse decide. Media
-that is actually playing is still protected through MPRIS, independently.
+`get_input_idle_notification`), so only the keyboard and mouse decide. Playback
+protection is independent and off by default.
 
 With `respect_inhibitors = true`:
 
@@ -357,7 +357,7 @@ using `ss -xHn` and the process's file descriptors. Unknown or conflicting
 displays are skipped. Membership in a shared systemd slice alone never qualifies
 an app. Use `./background-suspend list` to check for `via socket` or
 `keep: unknown display`. This preview evaluates app eligibility independently
-of the current idle state. It marks apps on screen as `keep: on screen`.
+of the current idle state. With visibility protection enabled it marks apps on screen as `keep: on screen`.
 
 ## Defaults and exceptions
 
@@ -365,17 +365,17 @@ Use [`background-suspend.toml`](background-suspend.toml) as the policy reference
 
 | Setting | Default and meaning |
 | --- | --- |
-| `idle_minutes` | 15 by default. Accepts whole minutes from 1 to 71582. |
+| `idle_minutes` | 1 by default. Accepts whole minutes from 1 to 71582. |
 | `respect_inhibitors` | `false`: only input decides idle; app keep-awake requests and Stay Awake are overridden. `true`: see [Keep-awake requests](#keep-awake-requests-respect_inhibitors). |
 | `hide_not_responding` | `true`: Hyprland's "not responding" dialog is off while apps are paused, then restored. `false`: leave it alone. |
-| `protect_visible` | `true`: Watching never pauses an app with a window on screen. `false`: pause it too. Needs Hyprland or X11. |
+| `protect_visible` | `false`. Enable to spare families with a window on screen in Watching. Requires Hyprland or X11. |
 | `gaming_seconds` | 30 by default (0 to 86400). Gaming pauses an app once none of its windows has been on screen this long. |
-| `gaming_ignore` | `["discord*", "vesktop"]`. Apps Gaming always leaves running, in addition to `ignore`. |
-| `debug` | `false`. `true` also logs each app kept running, with the reason. |
+| `gaming_ignore` | `[]`. Apps Gaming always leaves running, in addition to `ignore`. |
+| `debug` | `false`. Enable for extra discovery and media details. |
 | `suspend` | Firefox, Chromium, Chrome, Opera, Brave, other browser variants, common Electron apps and editors, Electron and NW.js runtimes. Matches executable basenames. |
 | `detect_electron` | `true`: also recognize renamed executables with adjacent `resources/app.asar` or `resources/electron.asar`. |
 | `ignore` | `[]`. A match anywhere protects the family. Add `"1password*"` or `"bitwarden*"` if background jobs use their SSH agent or CLI while you are away. |
-| `suspend_media` | `[]`: keep every app with detected playing media awake. List app-root executable patterns to suspend them even with media; `["*"]` disables media exemptions entirely. |
+| `protect_media` | `[]`. No media monitor. Set root executable patterns or `["*"]` to protect playback. |
 | `worker_exceptions` | `false`: opt in to preserving apps with matching background workers. |
 | `background_workers` | Configurable process/argument-token patterns for Node, builds, language servers, explicit worker scripts, transfers, and headless jobs. Used only when worker exceptions are enabled. |
 
@@ -383,13 +383,31 @@ Owned descendants follow their app root, including helpers without display varia
 Families spanning known displays stay running. To include standalone
 Node/Bun/Deno servers, add their executable names to `suspend`. The controller's own ancestor family is always protected.
 
-Media detection listens to **all** registered MPRIS players and maps their PIDs
-back to app families, including players hosted in helper processes. Only
-[`PlaybackStatus = Playing`](https://specifications.freedesktop.org/mpris/latest/Player_Interface.html)
-grants an exemption. Paused and stopped players follow the idle policy. Use an
-ignore rule for calls or WebAudio apps that keep their playback outside MPRIS.
-Apps resume while media status is being resolved and when the monitor exits.
-When media exemptions are disabled globally, no media monitor is required.
+### Playback protection
+
+Use exactly one active line in the existing TOML. The wildcard needs quotes.
+
+```toml
+protect_media = []
+# protect_media = ["*"]
+# protect_media = ["firefox*", "spotify"]
+```
+
+An empty list disables playback protection and its monitor. Saving a nonempty
+list starts an event-driven MPRIS monitor. It reads initial playback status and
+listens for player and property changes on the session bus. It queries new players
+and invalidated properties without polling. It does not sample audio.
+
+With `["*"]`, any eligible family with an MPRIS player reporting `Playing`
+stays awake. A single playing tab can keep its entire browser family running.
+With `["firefox*"]`, Chrome remains eligible even while playing. Patterns
+match the root executable. Player PIDs may belong to any family member.
+Once the last player pauses, stops or exits, an already idle family is
+rechecked immediately. Gaming still requires time off screen.
+
+While status is unresolved, matching families are kept awake. A monitor failure
+ends the watcher and releases its pauses. Use `ignore` for calls or other
+apps that must keep running even without an MPRIS player.
 
 Worker exceptions keep an **entire app family** awake while a matching worker
 exists. Worker exits trigger an immediate recheck using pidfds. Use app ignore
@@ -404,10 +422,10 @@ Only the needed backend is started. No browser extension or remote-debugging por
 
 ```sh
 ./background-suspend list                         # Read-only app/decision preview
-./background-suspend run                          # Default policy, 15-minute idle time
+./background-suspend run                          # Default policy, 1-minute idle time
 ./background-suspend run --ignore code             # Extra ignore rule for this run
-./background-suspend run --suspend-media            # Suspend even with playing media
-./background-suspend run --suspend-media 'chrome*'  # Override media for selected roots
+./background-suspend run --protect-media '*'        # Keep all playing families awake
+./background-suspend run --protect-media 'chrome*'  # Protect playing Chrome families
 ./background-suspend run --worker-exceptions       # Opt in to worker exceptions
 ./background-suspend run --config ./custom.toml    # Alternative policy
 ./background-suspend resume                       # Release recorded stops, even with broken TOML
@@ -418,9 +436,9 @@ Only the needed backend is started. No browser extension or remote-debugging por
 The service controls are `start`, `stop`, `status`, and `gaming`. `gaming` stops
 automatic watching and immediately suspends every eligible app off screen,
 without waiting `gaming_seconds`, respecting `gaming_ignore`, media and worker
-exceptions. Use `gaming --suspend-media` to override media, and `start` to
+exceptions. Use `gaming --protect-media '*'` to protect playback, and `start` to
 return to automatic mode. The standalone `gaming` command takes a one-time media/worker snapshot.
-The Omarchy plugin’s Gaming mode keeps following media events. Put persistent
+The Omarchy plugin’s Gaming mode follows media events when enabled. Put persistent
 policy in the TOML file for systemd service runs.
 
 ## Standalone Arch installation
@@ -557,7 +575,7 @@ PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -m unittest discover -s tests -v
 
 Tests use disposable app-named Python processes, synthetic input connections, and
 a private D-Bus session. They cover family selection, media state changes, stale
-replies, ignore precedence, media overrides, worker exits, PID reuse, and cleanup
+replies, ignore precedence, opt-in playback protection, worker exits, PID reuse, and cleanup
 after monitoring failure. Wayland tests exercise the real client library with a
 private protocol peer, compositor-authoritative state, and a private Mutter API
 service.

@@ -139,7 +139,7 @@ class FreezerTests(unittest.TestCase):
 
     def test_managed_scope_never_receives_sigstop(self):
         root = app.Process(10, 1, 1, ('firefox',), '/bin/firefox', ':test')
-        policy = app.Policy(['firefox'], [], ['*'], [], detect_electron=False)
+        policy = app.Policy(['firefox'], [], [], [], detect_electron=False)
         with mock.patch.object(app, 'process_snapshot', return_value={10: root}), \
              mock.patch.object(app, 'pin', return_value=123), \
              mock.patch.object(app.os, 'close'), \

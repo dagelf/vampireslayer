@@ -7,12 +7,11 @@ icon_style = "banner"
 
 # Watching: pause apps after this many minutes without keyboard or mouse input.
 # CLI --minutes overrides it.
-idle_minutes = 15
+idle_minutes = 1
 
-# true (default): Watching never pauses an app with a window you can see, on a
-# workspace shown on any monitor (special workspaces and pinned windows too).
-# false: pause everything eligible, including the app on screen.
-protect_visible = true
+# Watching pauses eligible apps even on screen. Enable this to spare a family
+# with a window on a shown workspace, including covered or pinned windows.
+protect_visible = false
 
 # false (default): only keyboard and mouse input count, so apps that ask to keep
 # the screen awake (a video's wake lock, Omarchy's Stay Awake) are still paused.
@@ -32,12 +31,12 @@ hide_not_responding = true
 # to a paused app's workspace resumes it at once. A paused browser opens links
 # only after you switch to it.
 gaming_seconds = 30
-# Apps Gaming always leaves running, as executable globs. Discord stays up for
-# voice chat and for games that report your status to it. ignore applies too.
-gaming_ignore = ["discord*", "vesktop"]
+# Extra Gaming-only exceptions, e.g. ["discord*", "vesktop"] for voice chat.
+gaming_ignore = []
 
-# true: log every app kept running, and why. Paused and resumed apps are always
-# logged. Read with: journalctl --user -u vampireslayer -f
+# Pauses, totals, resumes and reasons for keeping apps running are always logged.
+# Enable extra discovery and media details with debug.
+# Read with journalctl --user -u vampireslayer.service -f
 debug = false
 
 # Executable basenames, case-insensitive shell globs. Entire process families
@@ -66,9 +65,15 @@ detect_electron = true
 # while you are away; otherwise they resume with your next keypress.
 ignore = []
 
-# Playing media protects every app by default. Override for named app roots,
-# e.g. ["chromium", "chrome", "discord*"], or ["*"] to suspend even with media.
-suspend_media = []
+# No automatic playback protection. Music, videos and calls may stop after 1 min.
+# [] disables the media monitor. Replace the active line with ONE example:
+# protect_media = ["*"]        # Keep every family reporting MPRIS Playing awake.
+# protect_media = ["firefox*"] # Keep only playing Firefox families awake.
+# One playing tab protects its entire browser family. Saving a nonempty list
+# enables event-driven MPRIS monitoring (no polling). When playback stops or
+# pauses, an already idle family is checked again immediately.
+# For calls or apps without MPRIS, add them to ignore instead.
+protect_media = []
 
 # Optional background-work exceptions. OFF by default. When enabled, a matching
 # process/argument token keeps its whole app family awake until that process exits.

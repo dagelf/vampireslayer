@@ -1,4 +1,5 @@
 """Track pending stops across watcher exits, independently of app policy."""
+from collections import Counter
 from contextlib import contextmanager
 import fcntl
 import json
@@ -60,6 +61,7 @@ class Journal:
             data = json.loads(path.read_bytes())
             if data['boot'] == self.boot:
                 self.records = data['records']
+        self.activity = None
         self.keep = set()
         self.dirty = False
         # Set by a caller that may stop apps; restoring never depends on it.
@@ -118,18 +120,39 @@ class Journal:
             self.commit()
             raise
 
-    def claim_scope(self, path, display, app=''):
+    def claim_scope(self, path, display, app='', processes=1):
         inode = path.stat().st_ino
         key = f'scope:{path}:{inode}'
         if (path / 'cgroup.freeze').read_text().strip() != '0':
             if key in self.records:
                 self.keep.add(key)
             return False
-        self.track(key, display, scope=str(path), inode=inode, app=app)
+        self.track(key, display, scope=str(path), inode=inode, app=app, processes=processes)
         return True
 
     def paused_apps(self):
         return {record.get('app') or '?' for record in self.records.values()}
+
+    def report(self):
+        counts = Counter()
+        for record in self.records.values():
+            counts[record.get('app') or '?'] += record.get('processes', 1)
+        total = sum(counts.values())
+        if self.activity != 'active':
+            if counts:
+                print('Paused: ' + ', '.join(f'{app} ({counts[app]} processes)'
+                                             for app in sorted(counts)), flush=True)
+            else:
+                print('Nothing to pause', flush=True)
+            print(f'Total: {total} processes paused', flush=True)
+        status = dict(activity='paused' if total else self.activity,
+                      pausedApps=sorted(counts), pausedProcesses=total)
+        try:
+            with tempfile.NamedTemporaryFile(mode='w', dir=self.path.parent, delete=False) as file:
+                json.dump(status, file)
+            os.replace(file.name, self.path.with_name('activity.json'))
+        except OSError as error:
+            print(f'Could not update bar status: {error}', flush=True)
 
     def reconcile(self, display):
         errors = []
@@ -154,6 +177,8 @@ class Journal:
         resumed -= self.paused_apps()
         if resumed:
             print('Resumed: ' + ', '.join(sorted(resumed)), flush=True)
+        if self.activity:
+            self.report()
         if errors:
             raise RuntimeError('Could not resume ' + ', '.join(errors))
 

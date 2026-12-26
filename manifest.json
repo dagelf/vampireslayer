@@ -5,7 +5,7 @@
   "version": "1.4.0",
   "author": "dagelf",
   "license": "MIT",
-  "description": "Chrome or Firefox eating CPU while you're out for lunch, even when they have nothing to do? Vampire Slayer to the rescue. Background browser and app idle suspend for Omarchy, Hyprland, Wayland and X11. Apps on screen keep running; Gaming pauses whatever is off screen; idle inhibitor checks, media exemptions, ignore lists and optional worker exceptions. Save power and extend battery life while detected media and allowed apps keep running. Double-click to edit TOML; bind Hyprland hotkeys. Brought to you by dagelf.",
+  "description": "Chrome or Firefox eating CPU while you're out for lunch, even when they have nothing to do? Vampire Slayer to the rescue. Watching pauses eligible apps after one idle minute, including visible windows and playback. Gaming pauses off-screen apps after 30 seconds. Double-click to edit exceptions. Save to reload immediately.",
   "kinds": [
     "service",
     "bar-widget"
@@ -45,7 +45,7 @@
   ],
   "barWidget": {
     "displayName": "Vampire Slayer",
-    "description": "Watching, Gaming, or Suspended. Double-click to edit policy. Brought to you by dagelf.",
+    "description": "Watching, Gaming or Suspended. Hover for paused apps and counts. Double-click to edit policy.",
     "category": "System",
     "allowMultiple": false,
     "defaultSection": "right",

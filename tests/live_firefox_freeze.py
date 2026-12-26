@@ -126,7 +126,7 @@ def main():
                 return False
 
             print(f'Isolated Firefox PID {pid}, display {name}, scope {unit}', flush=True)
-            policy = app.Policy(['firefox'], [], [], [], detect_electron=False)
+            policy = app.Policy(['firefox'], [], ['*'], [], detect_electron=False)
             def apply(action, playing=None):
                 if legacy:
                     legacy.firefox_signal(action, name, playing)

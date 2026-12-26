@@ -298,6 +298,8 @@ class DesktopTests(unittest.TestCase):
         gaming = app.View(gaming=True, visible=set())
         self.assertIsNone(app.exemption(slack, [slack, child], policy, set(), gaming))
         self.assertIsNone(app.exemption(chrome, [chrome], policy, set(), gaming))
+        self.assertIsNone(app.exemption(discord, [discord], policy, set(), gaming))
+        policy.gaming_ignore = ['discord*']
         self.assertEqual(app.exemption(discord, [discord], policy, set(), gaming), 'in gaming_ignore')
         gaming.visible = {11}
         self.assertEqual(app.exemption(slack, [slack, child], policy, set(), gaming), 'on screen')
@@ -312,7 +314,7 @@ class DesktopTests(unittest.TestCase):
         shown = fixtures.IdleTests.browser(self, display, name='slack')
         hidden = fixtures.IdleTests.browser(self, display, name='slack')
         policy = app.load_policy()
-        policy.suspend_media = ['*']
+        policy.protect_visible = True
         with mock.patch.object(app, 'own_display', return_value=True), \
              mock.patch.object(app, 'visible_clients', return_value={shown[0]}):
             app.app_signal('SIGSTOP', display, set(), policy)
@@ -328,7 +330,7 @@ class DesktopTests(unittest.TestCase):
         display = f':abandon-{os.getpid()}'
         pids = fixtures.IdleTests.browser(self, display, name='slack')
         policy = app.load_policy()
-        policy.suspend_media = ['*']
+        policy.protect_media = []
         policy.protect_visible = False
         app.app_signal('SIGSTOP', display, set(), policy, interrupted=lambda: True)
         fixtures.IdleTests.assert_state(self, pids, False)
@@ -340,7 +342,7 @@ class DesktopTests(unittest.TestCase):
         display = f':late-{os.getpid()}'
         pids = fixtures.IdleTests.browser(self, display, name='slack')
         policy = app.load_policy()
-        policy.suspend_media = ['*']
+        policy.protect_media = []
         policy.protect_visible = False
         snapshot = app.process_snapshot
         calls = []
@@ -406,8 +408,8 @@ class DesktopTests(unittest.TestCase):
             config = Path(directory) / 'policy.toml'
             config.write_text('gaming = ["slack"]\n')
             policy = app.load_policy(config)
-            self.assertEqual(policy.gaming_ignore, ['discord*', 'vesktop'])
-            self.assertEqual((policy.gaming_seconds, policy.protect_visible, policy.debug), (30, True, False))
+            self.assertEqual(policy.gaming_ignore, [])
+            self.assertEqual((policy.gaming_seconds, policy.protect_visible, policy.debug), (30, False, False))
             config.write_text('gaming_ignore = []\ngaming_seconds = 0\nprotect_visible = false\ndebug = true\n')
             policy = app.load_policy(config)
             self.assertEqual((policy.gaming_ignore, policy.gaming_seconds, policy.protect_visible, policy.debug),
@@ -444,7 +446,7 @@ class DesktopTests(unittest.TestCase):
 
     def test_idle_helper_failure_propagates(self):
         policy = app.load_policy()
-        policy.suspend_media = ['*']
+        policy.protect_media = []
         popen = subprocess.Popen
         with tempfile.TemporaryDirectory() as directory, \
              mock.patch.object(app, 'XSOCKETS', Path(directory)), \

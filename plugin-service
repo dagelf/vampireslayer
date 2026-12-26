@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from suspension import runtime_dir
 from vs_policy import CONFIG, PolicyWatch, load_policy
 
 ROOT = Path(__file__).resolve().parent
@@ -31,6 +32,7 @@ def settings(policy=None):
     style = policy.icon_style
     return dict(iconStyle=style if style in ICON_STYLES else 'banner',
                 idleMinutes=policy.idle_minutes, gamingSeconds=policy.gaming_seconds,
+                ignore=policy.ignore, protectMedia=policy.protect_media,
                 gamingIgnore=policy.gaming_ignore, protectVisible=policy.protect_visible,
                 respectInhibitors=policy.respect_inhibitors)
 
@@ -96,11 +98,24 @@ def edit_config():
     os.execvp('omarchy-launch-editor', ['omarchy-launch-editor', str(path)])
 
 
+def activity():
+    try:
+        state = json.loads((runtime_dir() / 'activity.json').read_bytes())
+        if (isinstance(state, dict) and state.get('activity') in ('active', 'idle', 'gaming', 'paused')
+                and isinstance(state.get('pausedApps'), list)
+                and all(isinstance(app, str) for app in state['pausedApps'])
+                and type(state.get('pausedProcesses')) is int):
+            return {key: state[key] for key in ('activity', 'pausedApps', 'pausedProcesses')}
+    except (OSError, ValueError):
+        pass
+    return dict(activity='active', pausedApps=[], pausedProcesses=0)
+
+
 def observe():
     """Report systemd's actual state on D-Bus changes, never on a timer."""
     import dbus
     from dbus.mainloop.glib import DBusGMainLoop
-    from gi.repository import GLib
+    from gi.repository import Gio, GLib
     DBusGMainLoop(set_as_default=True)
     bus = dbus.SessionBus()
     name = 'org.freedesktop.systemd1'
@@ -124,6 +139,8 @@ def observe():
             if error.get_dbus_name() not in (name + '.NoSuchUnit', 'org.freedesktop.DBus.Error.UnknownObject'):
                 raise
             state = {'mode': 'suspended', 'activeState': 'inactive'}
+        if state['activeState'] == 'active':
+            state.update(activity())
         state.update(settings(config.current), automatic=automatic())
         if state['activeState'] == 'failed' or (state['activeState'] == 'inactive' and state['automatic']):
             state['mode'] = 'failed'
@@ -161,17 +178,25 @@ def observe():
             changed()
         return True
 
+    def activity_changed(_monitor, src, dest, _event):
+        if any(f and f.get_basename() == 'activity.json' for f in (src, dest)):
+            changed()
+
     manager.Subscribe()
     with PolicyWatch(user_config(), CONFIG, log=False) as config:
         try:
             config.initial()
         except (OSError, ValueError):
             pass  # Keep observing so correcting a broken file updates the widget.
+        directory = Gio.File.new_for_path(str(runtime_dir()))
+        monitor = directory.monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES, None)
+        monitor.connect('changed', activity_changed)
         source = GLib.io_add_watch(config.fileno(), GLib.PRIORITY_DEFAULT, GLib.IO_IN, saved)
         try:
             publish()
             loop.run()
         finally:
+            monitor.cancel()
             GLib.source_remove(source)
     if failure:
         raise RuntimeError(str(failure[0]))

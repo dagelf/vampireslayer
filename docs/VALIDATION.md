@@ -1,5 +1,14 @@
 # Validation
 
+## Local policy update (2026-12-27)
+
+Run the Python suite with a private runtime directory and disposable fixtures.
+Verify that Firefox and Chrome families both pause by default, even with
+reported playback. Check selected roots, quoted wildcard playback, helper PIDs,
+unknown status, pause totals, resumes and immediate changes on TOML saves.
+The QML smoke test checks the idle and paused indicators. Earlier entries
+below describe previous releases and their defaults.
+
 ## 1.4.0 — app on screen protected, Gaming redesigned (2026-12-26)
 
 Live on Omarchy 4.6.1, Hyprland 0.57.2, with the Gaming loop

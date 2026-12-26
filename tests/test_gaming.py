@@ -21,7 +21,7 @@ class GamingTests(unittest.TestCase):
     def policy(self, seconds=0):
         policy = app.load_policy()
         policy.gaming_seconds = seconds
-        policy.suspend_media = ['*']
+        policy.protect_media = []
         return policy
 
     def test_off_screen_apps_pause_then_resume_when_shown_and_on_exit(self):
@@ -29,6 +29,7 @@ class GamingTests(unittest.TestCase):
         discord = self.browser(self.display, name='discord')
         chrome = self.browser(self.display, name='chrome')
         policy = self.policy()
+        policy.gaming_ignore = ['discord*']
         view = app.View(gaming=True, delay=0)
         app.gaming_apply(policy, set(), self.display, view, force=True)
         # Browsers are no longer special; gaming_ignore keeps Discord running.
@@ -95,6 +96,7 @@ class GamingTests(unittest.TestCase):
         ignored = self.browser(display, name='chromium')
         policy = app.load_policy()
         policy.gaming_seconds = 0
+        policy.protect_media = ['*']
         policy.ignore = ['chromium']
         send = app.app_signal
         calls = []
