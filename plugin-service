@@ -30,7 +30,7 @@ def settings(policy=None):
     return {'iconStyle': style if style in ICON_STYLES else 'banner',
             'idleMinutes': policy.idle_minutes, 'gamingSeconds': policy.gaming_seconds,
             'ignore': policy.ignore, 'protectMedia': policy.protect_media,
-            'gamingIgnore': policy.gaming_ignore, 'protectVisible': policy.protect_visible,
+            'gamingIgnore': policy.gaming_ignore, 'protect': policy.protect,
             'respectInhibitors': policy.respect_inhibitors}
 
 

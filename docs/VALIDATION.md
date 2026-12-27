@@ -1,5 +1,17 @@
 # Validation
 
+## 1.6.0 — protect replaces protect_visible (2026-12-27)
+
+- The Python suite ran 121 tests with 4 skips and no failures using
+  `/usr/bin/python3`. New tests cover `protect = "focused"` (the focused app
+  keeps running, another shown app pauses, an unknown focus keeps the display
+  running), the Hyprland and X11 focus queries, and reading the old
+  `protect_visible` key.
+- On Omarchy 4.6.1 with Hyprland 0.57.2, `focused_clients()` returned the
+  focused terminal's PID, and `list` showed Chrome and Firefox as `suspend`
+  with `"focused"` and as `keep: on screen` with `"visible"` while both had
+  windows on the shown scratchpad.
+
 ## 1.5.0 — safer suspension and delayed dialog restoration (2026-12-27)
 
 - The Python suite ran 119 tests with 4 skips and no failures using

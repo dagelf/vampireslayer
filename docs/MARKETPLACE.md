@@ -24,6 +24,8 @@ counts. Double-click to edit the TOML. Save to reload immediately. Set
 `protect_media = ["*"]` to keep all MPRIS playback running, or list selected
 root executable patterns. The default `[]` runs no media monitor.
 Use `ignore` for apps you always need, including voice chat.
+Set `protect = "focused"` to keep the app you were using running, or
+`protect = "visible"` to keep every app on screen running.
 Version 1.5.0 waits 10 seconds after the last app resumes before restoring
 Hyprland's unresponsive-app dialog. Set `restore_dialog_seconds` to tune it.
 

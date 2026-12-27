@@ -1,10 +1,12 @@
 """Only disposable children on a synthetic display receive signals."""
+import io
 import json
 import os
 import signal
 import subprocess
 import sys
 import tempfile
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -419,24 +421,62 @@ class DesktopTests(IsolatedTest):
         shown = fixtures.IdleTests.browser(self, display, name='slack')
         hidden = fixtures.IdleTests.browser(self, display, name='slack')
         policy = vs_policy.load_policy()
-        policy.protect_visible = True
+        policy.protect = 'visible'
         with mock.patch.object(engine, 'own_display', return_value=True), \
              mock.patch.object(engine, 'visible_clients', return_value={shown[0]}):
             engine.app_signal('SIGSTOP', display, set(), policy)
         fixtures.IdleTests.assert_state(self, shown, False)
         fixtures.IdleTests.assert_state(self, hidden, True)
-        policy.protect_visible = False
+        policy.protect = 'none'
         engine.app_signal('SIGSTOP', display, set(), policy)
         fixtures.IdleTests.assert_state(self, shown + hidden, True)
         engine.app_signal('SIGCONT', display)
         fixtures.IdleTests.assert_state(self, shown + hidden, False)
+
+    def test_watching_protects_only_the_focused_app(self):
+        display = f':focused-{os.getpid()}'
+        focused = fixtures.IdleTests.browser(self, display, name='slack')
+        shown = fixtures.IdleTests.browser(self, display, name='slack')
+        policy = vs_policy.load_policy()
+        policy.protect = 'focused'
+        log = io.StringIO()
+        with mock.patch.object(engine, 'own_display', return_value=True), \
+             mock.patch.object(engine, 'visible_clients', return_value={focused[0], shown[0]}) as visible, \
+             mock.patch.object(engine, 'focused_clients', return_value={focused[0]}), \
+             redirect_stdout(log):
+            engine.app_signal('SIGSTOP', display, set(), policy)
+            visible.assert_not_called()
+        fixtures.IdleTests.assert_state(self, focused, False)
+        fixtures.IdleTests.assert_state(self, shown, True)
+        engine.app_signal('SIGCONT', display)
+        with mock.patch.object(engine, 'own_display', return_value=True), \
+             mock.patch.object(engine, 'focused_clients', return_value=None):
+            engine.app_signal('SIGSTOP', display, set(), policy)
+        fixtures.IdleTests.assert_state(self, focused + shown, False)
+
+    def test_focused_clients(self):
+        env = {'HYPRLAND_INSTANCE_SIGNATURE': 'example', 'WAYLAND_DISPLAY': 'wayland-1'}
+        with mock.patch.dict(os.environ, env), mock.patch.object(desktop, 'hyprctl_json') as query:
+            for answer, expected in (({'pid': 42}, {42}), ({}, set()), ({'pid': -1}, None), ([], None)):
+                query.return_value = answer
+                self.assertEqual(desktop.focused_clients(), expected)
+            query.side_effect = ValueError
+            self.assertIsNone(desktop.focused_clients())
+        with mock.patch.dict(os.environ, {'DISPLAY': ':0'}), \
+             mock.patch.object(subprocess, 'check_output') as query:
+            os.environ.pop('WAYLAND_DISPLAY', None)
+            query.side_effect = ['_NET_ACTIVE_WINDOW(WINDOW): window id # 0x1e00004\n',
+                                 '_NET_WM_PID(CARDINAL) = 77\n']
+            self.assertEqual(desktop.focused_clients(), {77})
+            query.side_effect = ['_NET_ACTIVE_WINDOW(WINDOW): window id # 0x0\n']
+            self.assertEqual(desktop.focused_clients(), set())
 
     def test_input_during_a_pause_abandons_it(self):
         display = f':abandon-{os.getpid()}'
         pids = fixtures.IdleTests.browser(self, display, name='slack')
         policy = vs_policy.load_policy()
         policy.protect_media = []
-        policy.protect_visible = False
+        policy.protect = 'none'
         engine.app_signal('SIGSTOP', display, set(), policy, interrupted=lambda: True)
         fixtures.IdleTests.assert_state(self, pids, False)
         answers = iter([False, True])  # Back after discovery, before signalling.
@@ -475,7 +515,7 @@ class DesktopTests(IsolatedTest):
         for reason in ('ignore', 'playing', 'visible', 'worker', 'display'):
             policy.ignore = ['node'] if reason == 'ignore' else []
             policy.worker_exceptions = reason == 'worker'
-            policy.protect_visible = reason == 'visible'
+            policy.protect = 'visible' if reason == 'visible' else 'none'
             policy.protect_media = ['*'] if reason == 'playing' else []
             if reason == 'display':
                 full[child].display = ':elsewhere'
@@ -494,7 +534,7 @@ class DesktopTests(IsolatedTest):
         pids = fixtures.IdleTests.browser(self, display, name='slack')
         policy = vs_policy.load_policy()
         policy.protect_media = []
-        policy.protect_visible = False
+        policy.protect = 'none'
         snapshot = vs_processes.process_snapshot
         calls = []
 
@@ -538,7 +578,7 @@ class DesktopTests(IsolatedTest):
         policy = vs_policy.load_policy()
         engine.app_signal('SIGSTOP', display, set(), policy)
         fixtures.IdleTests.assert_state(self, family, True)
-        policy.protect_visible = True
+        policy.protect = 'visible'
         engine.app_signal('SIGSTOP', display, set(), policy)
         fixtures.IdleTests.assert_state(self, family, False)
 
@@ -582,12 +622,16 @@ class DesktopTests(IsolatedTest):
             config.write_text('gaming = ["slack"]\n')
             policy = vs_policy.load_policy(config)
             self.assertEqual(policy.gaming_ignore, [])
-            self.assertEqual((policy.gaming_seconds, policy.protect_visible, policy.debug), (30, False, False))
-            config.write_text('gaming_ignore = []\ngaming_seconds = 0\nprotect_visible = false\ndebug = true\n')
+            self.assertEqual((policy.gaming_seconds, policy.protect, policy.debug), (30, 'none', False))
+            config.write_text('gaming_ignore = []\ngaming_seconds = 0\nprotect = "focused"\ndebug = true\n')
             policy = vs_policy.load_policy(config)
-            self.assertEqual((policy.gaming_ignore, policy.gaming_seconds, policy.protect_visible, policy.debug),
-                             ([], 0, False, True))
-            for text in ('gaming_seconds = -1', 'gaming_seconds = 1.5', 'protect_visible = 1',
+            self.assertEqual((policy.gaming_ignore, policy.gaming_seconds, policy.protect, policy.debug),
+                             ([], 0, 'focused', True))
+            for old, mode in (('true', 'visible'), ('false', 'none')):
+                config.write_text(f'protect_visible = {old}\n')
+                self.assertEqual(vs_policy.load_policy(config).protect, mode)
+            for text in ('gaming_seconds = -1', 'gaming_seconds = 1.5', 'protect_visible = 1', 'protect = "all"', 'protect = true',
+                         'protect = "none"\nprotect_visible = true',
                          'gaming_ignore = "discord"', 'restore_dialog_seconds = -1',
                          'restore_dialog_seconds = true', 'restore_dialog_seconds = 3601'):
                 config.write_text(text)
