@@ -2,16 +2,18 @@
 import os
 import socket
 import unittest
+from isolated import IsolatedTest
 from unittest import mock
 import test_background_suspend as fixtures
 app = fixtures.app
 
 
-class GamingTests(unittest.TestCase):
+class GamingTests(IsolatedTest):
     browser = fixtures.IdleTests.browser
     assert_state = fixtures.IdleTests.assert_state
 
     def setUp(self):
+        super().setUp()
         self.display = f':gaming-{os.getpid()}'
         self.enterContext(mock.patch.object(app, 'gaming_display', return_value=self.display))
         self.enterContext(mock.patch.object(app, 'visible_clients', return_value=set()))

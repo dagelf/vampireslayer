@@ -5,11 +5,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from isolated import IsolatedTest
 
 LAUNCHER = Path(__file__).resolve().parent.parent / 'vampireslayer-launch'
 
 
-class LauncherTests(unittest.TestCase):
+class LauncherTests(IsolatedTest):
     def launch(self, refuse_scope, app_status):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

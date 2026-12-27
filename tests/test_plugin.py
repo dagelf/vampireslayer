@@ -9,6 +9,7 @@ import sys
 import tempfile
 import uuid
 import unittest
+from isolated import IsolatedTest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -18,8 +19,9 @@ service = importlib.util.module_from_spec(spec)
 loader.exec_module(service)
 
 
-class PluginTests(unittest.TestCase):
+class PluginTests(IsolatedTest):
     def setUp(self):
+        super().setUp()
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.enterContext(mock.patch.dict(os.environ, {'XDG_STATE_HOME': directory.name}))
@@ -113,33 +115,6 @@ class PluginTests(unittest.TestCase):
                     self.assertEqual(app.main(), 0)
                     load.assert_called_once_with(expected)
 
-    @unittest.skipUnless(os.environ.get('VAMPIRESLAYER_TEST_SYSTEMD') == '1',
-                         'opt-in live systemd test with disposable dummy process')
-    def test_live_systemd_stop_and_crash_cleanup(self):
-        # No browser names or suspension code: only a waiting Python process.
-        with tempfile.TemporaryDirectory(prefix='vampire service%$ ', dir=ROOT) as directory:
-            root = Path(directory)
-            marker = root / 'resumed'
-            (root / 'background-suspend').write_text(
-                'import pathlib,signal,sys\n'
-                'if sys.argv[1]=="resume":\n'
-                ' pathlib.Path(__file__).with_name("resumed").touch()\n'
-                'else:\n signal.pause()\n')
-            unit = 'vampireslayer-test-' + uuid.uuid4().hex + '.service'
-            command = service.service_command(root, {})
-            command[command.index('--unit=' + service.UNIT)] = '--unit=' + unit
-            try:
-                for crash in (False, True):
-                    subprocess.run(command, check=True, capture_output=True)
-                    if crash:
-                        subprocess.run(['systemctl', '--user', 'kill', '--signal=KILL',
-                                        '--kill-whom=main', unit], check=True)
-                    subprocess.run(['systemctl', '--user', 'stop', unit], check=True)
-                    self.assertTrue(marker.exists(), 'resume cleanup did not run')
-                    marker.unlink()
-            finally:
-                subprocess.run(['systemctl', '--user', 'stop', unit], capture_output=True)
-
     def test_edit_config_preserves_existing_file_and_uses_omarchy_editor(self):
         with tempfile.TemporaryDirectory() as directory, \
              mock.patch.dict(os.environ, {'XDG_CONFIG_HOME': directory}), \
@@ -175,6 +150,35 @@ class PluginTests(unittest.TestCase):
     def test_stop_needs_no_checkout_files(self):
         qml = (ROOT / 'Service.qml').read_text()
         self.assertIn('Quickshell.execDetached(["systemctl", "--user", "stop", "vampireslayer.service"])', qml)
+
+
+class LiveSystemdTests(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get('VAMPIRESLAYER_TEST_SYSTEMD') == '1',
+                         'opt-in live systemd test with disposable dummy process')
+    def test_live_systemd_stop_and_crash_cleanup(self):
+        # No browser names or suspension code: only a waiting Python process.
+        with tempfile.TemporaryDirectory(prefix='vampire service%$ ', dir=ROOT) as directory:
+            root = Path(directory)
+            marker = root / 'resumed'
+            (root / 'background-suspend').write_text(
+                'import pathlib,signal,sys\n'
+                'if sys.argv[1]=="resume":\n'
+                ' pathlib.Path(__file__).with_name("resumed").touch()\n'
+                'else:\n signal.pause()\n')
+            unit = 'vampireslayer-test-' + uuid.uuid4().hex + '.service'
+            command = service.service_command(root, {})
+            command[command.index('--unit=' + service.UNIT)] = '--unit=' + unit
+            try:
+                for crash in (False, True):
+                    subprocess.run(command, check=True, capture_output=True)
+                    if crash:
+                        subprocess.run(['systemctl', '--user', 'kill', '--signal=KILL',
+                                        '--kill-whom=main', unit], check=True)
+                    subprocess.run(['systemctl', '--user', 'stop', unit], check=True)
+                    self.assertTrue(marker.exists(), 'resume cleanup did not run')
+                    marker.unlink()
+            finally:
+                subprocess.run(['systemctl', '--user', 'stop', unit], capture_output=True)
 
 
 if __name__ == '__main__':

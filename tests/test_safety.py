@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from isolated import IsolatedTest
 from unittest import mock
 
 import test_background_suspend as fixtures
@@ -15,10 +16,11 @@ import desktop
 import suspension
 
 
-class NotRespondingTests(unittest.TestCase):
+class NotRespondingTests(IsolatedTest):
     """Hyprland's dialog is hidden only while something is paused."""
 
     def setUp(self):
+        super().setUp()
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(mock.patch.dict(os.environ, {'XDG_RUNTIME_DIR': str(self.directory)}))
         self.option = {'bool': True}
@@ -86,8 +88,30 @@ class NotRespondingTests(unittest.TestCase):
         self.option = {'bool': False}
         saved.write_text(json.dumps({'enabled': True, 'instance': 'ended-session'}))
         self.cycle(False)
-        self.assertEqual(self.option, {'bool': False})
+        with mock.patch.dict(os.environ, HYPRLAND_INSTANCE_SIGNATURE="new-session"):
+            self.cycle(False)
         self.assertFalse(saved.exists())
+
+    def test_missing_signature_preserves_restore_for_original_session(self):
+        with mock.patch.dict(os.environ, HYPRLAND_INSTANCE_SIGNATURE="first"):
+            self.cycle(True)
+        self.cycle(False)
+        self.assertTrue(list(self.directory.glob("vampireslayer-*/anr.json")))
+        with mock.patch.dict(os.environ, HYPRLAND_INSTANCE_SIGNATURE="first"):
+            self.cycle(False)
+        self.assertTrue(self.option["bool"])
+
+    def test_nested_fixture_leaves_outer_state_untouched(self):
+        directory = suspension.runtime_dir()
+        paths = [directory / name for name in ("anr.json", "activity.json", "stops.json")]
+        for path in paths:
+            path.write_text("untouched")
+        class Probe(IsolatedTest):
+            def runTest(self):
+                app.app_signal("SIGCONT")
+                subprocess.run([fixtures.SCRIPT, "resume"], check=True)
+        Probe().debug()
+        self.assertEqual([path.read_text() for path in paths], ["untouched"] * 3)
 
     def test_restored_after_a_crash(self):
         code = ('import os, sys, suspension\n'
@@ -109,11 +133,12 @@ class NotRespondingTests(unittest.TestCase):
         self.assertFalse(saved.exists())
 
 
-class RecoveryTests(unittest.TestCase):
+class RecoveryTests(IsolatedTest):
     browser = fixtures.IdleTests.browser
     assert_state = fixtures.IdleTests.assert_state
 
     def setUp(self):
+        super().setUp()
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(mock.patch.dict(os.environ, {'XDG_RUNTIME_DIR': str(self.directory)}))
         self.display = f':recovery-{os.getpid()}'
@@ -193,7 +218,7 @@ class RecoveryTests(unittest.TestCase):
             self.assertEqual(run.call_args.args[0], ['systemctl', '--user', 'thaw', unit.name])
 
 
-class DesktopTests(unittest.TestCase):
+class DesktopTests(IsolatedTest):
     def test_join_reciprocal_sockets_and_reject_conflicts(self):
         rows = ['u_str ESTAB 0 0 /tmp/session one/wayland-1 11 * 22',
                 'u_str ESTAB 0 0 * 22 * 11', 'u_str LISTEN 0 0 /tmp/test 33 * 44']

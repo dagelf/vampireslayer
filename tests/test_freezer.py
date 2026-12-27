@@ -4,14 +4,16 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from isolated import IsolatedTest
 from unittest import mock
 
 from test_background_suspend import app
 import app_freezer as freezer
 
 
-class FreezerTests(unittest.TestCase):
+class FreezerTests(IsolatedTest):
     def setUp(self):
+        super().setUp()
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         root = Path(directory.name)

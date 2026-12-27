@@ -230,6 +230,8 @@ def quiet_not_responding(directory, paused, hide):
     except (OSError, ValueError):
         record = {}  # Unreadable: nothing trustworthy to restore.
     if record is not None and record.get('instance') != instance:
+        if not instance:
+            return  # A resume outside Hyprland cannot identify a replacement session.
         # A Hyprland session that has ended took its runtime setting with it.
         saved.unlink(missing_ok=True)
         record = None

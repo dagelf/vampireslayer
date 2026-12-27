@@ -5,14 +5,16 @@ import select
 import sys
 import tempfile
 import unittest
+from isolated import IsolatedTest
 from unittest import mock
 
 from test_background_suspend import app
 from vs_policy import PolicyWatch
 
 
-class ReloadTests(unittest.TestCase):
+class ReloadTests(IsolatedTest):
     def setUp(self):
+        super().setUp()
         self.base = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.path = self.base / 'settings.toml'
         self.path.write_text('idle_minutes=1\nprotect_media=[]\nprotect_visible=true\n')

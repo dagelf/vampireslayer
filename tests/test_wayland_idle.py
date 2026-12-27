@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
+from isolated import IsolatedTest
 
 import test_background_suspend as fixtures
 from test_background_suspend import Lines, app
@@ -126,7 +127,7 @@ class PlainLines(Lines):
         super().__init__(pipe, bytes.decode)
 
 
-class WaylandProtocolTests(unittest.TestCase):
+class WaylandProtocolTests(IsolatedTest):
     def test_input_only_v2_events_multiseat_and_disconnect(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory, 'wayland-test')
@@ -193,7 +194,7 @@ class WaylandProtocolTests(unittest.TestCase):
         child.stderr.close()
 
 
-class WaylandStateTests(unittest.TestCase):
+class WaylandStateTests(IsolatedTest):
     assert_state = fixtures.IdleTests.assert_state
 
     def test_omarchy_inhibitors_are_read_once_per_idle_event(self):
@@ -426,7 +427,7 @@ def fake_mutter():
 
 
 @unittest.skipUnless(os.environ.get('BACKGROUND_SUSPEND_WAYLAND_TEST_BUS'), 'runs in private bus test')
-class MutterTests(unittest.TestCase):
+class MutterTests(IsolatedTest):
     def spawn(self, command):
         process = subprocess.Popen(command, cwd=HELPER.parent, stdin=subprocess.PIPE,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -473,7 +474,7 @@ class MutterTests(unittest.TestCase):
         self.assertIn(b'idle service disappeared', helper.stderr.read())
 
 
-class IsolatedMutterTests(unittest.TestCase):
+class IsolatedMutterTests(IsolatedTest):
     def test_private_bus(self):
         result = subprocess.run(['dbus-run-session', '--', sys.executable, '-m', 'unittest',
                                  '-v', 'test_wayland_idle.MutterTests'],

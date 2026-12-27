@@ -16,10 +16,9 @@ import subprocess
 import sys
 import tempfile
 
-# Never touch the live compositor's settings, here or in child processes.
-os.environ.pop('HYPRLAND_INSTANCE_SIGNATURE', None)
 import time
 import unittest
+from isolated import IsolatedTest
 from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parent.parent / 'background-suspend'
@@ -145,7 +144,7 @@ def fake_player():
     loop.run()
 
 
-class IdleTests(unittest.TestCase):
+class IdleTests(IsolatedTest):
     def test_media_changes_do_not_reset_idle_deadline(self):
         now, sent = [0], []
         idle = app.Idle(10, send=sent.append, clock=lambda: now[0])
@@ -288,7 +287,7 @@ signal.pause()
         self.assert_state(chrome + opera + brave + server, False)
 
 
-class PolicyTests(unittest.TestCase):
+class PolicyTests(IsolatedTest):
     def proc(self, pid, name, ppid=1, display=':test', argv=()):
         return app.Process(pid, ppid, 123, (name, *argv), '/apps/' + name, display)
 
@@ -371,7 +370,7 @@ class PolicyTests(unittest.TestCase):
             close.assert_called_once_with(99)
 
 
-class WorkerWatchTests(unittest.TestCase):
+class WorkerWatchTests(IsolatedTest):
     browser = IdleTests.browser
     assert_state = IdleTests.assert_state
 
@@ -417,7 +416,7 @@ class WorkerWatchTests(unittest.TestCase):
 
 
 @unittest.skipUnless(os.environ.get('BACKGROUND_SUSPEND_TEST_BUS'), 'runs inside private D-Bus test below')
-class MediaBusTests(unittest.TestCase):
+class MediaBusTests(IsolatedTest):
     assert_state = IdleTests.assert_state
 
     def start_process(self, command, **kwargs):
@@ -507,7 +506,7 @@ class MediaBusTests(unittest.TestCase):
         self.assertIn(b'Media monitoring failed', watcher.stderr.read())
 
 
-class IsolatedBusTests(unittest.TestCase):
+class IsolatedBusTests(IsolatedTest):
     def test_media_events_on_private_bus(self):
         if os.environ.get('BACKGROUND_SUSPEND_TEST_BUS'):
             self.skipTest('Already running on private bus')
