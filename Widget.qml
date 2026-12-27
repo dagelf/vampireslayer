@@ -25,7 +25,8 @@ BarWidget {
             + "\nSwitching to a paused app resumes it."
             + (service.gamingIgnore.length ? "\nAlways running: " + service.gamingIgnore.join(", ") : "")
         : mode === "watching" ? "Pause apps after " + service.idleMinutes + " min without input."
-            + (service.protectVisible ? "\nApps on screen keep running." : "")
+            + (service.protect === "visible" ? "\nApps on screen keep running."
+                : service.protect === "focused" ? "\nThe focused app keeps running." : "")
             + (service.respectInhibitors ? "\nKeep-awake requests and Stay Awake are respected."
                 : "\nApp keep-awake requests are overridden.")
         : "Automatic suspension is off."

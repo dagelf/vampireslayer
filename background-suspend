@@ -11,8 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from desktop import visible_clients
-from vs_engine import KEEP_ALL, View, app_signal, exemption, inhibitor_vetoes
+from vs_engine import KEEP_ALL, View, app_signal, exemption, inhibitor_vetoes, protected_view
 from vs_media import media_snapshot, media_watch
 from vs_policy import CONFIG, PolicyWatch, effective_path, load_policy, user_config
 from vs_processes import app_families, own_display, process_snapshot
@@ -98,11 +97,11 @@ def main():
         print('Keep-awake requests: ' + ('overridden' if vetoes is None else
               'Stay Awake or unknown state keeps every app running' if vetoes == KEEP_ALL else
               'respected' + (f' ({", ".join(vetoes)})' if vetoes else '')))
-        view = View(visible=visible_clients()) if policy.protect_visible else None
+        view = protected_view(policy, True) if policy.protect != 'none' else None
         if view is not None and view.visible is None:
-            print('Windows on screen: unknown, keeping apps running')
+            print('Protected windows: unknown, keeping apps running')
         print('Playback protection: ' + (', '.join(policy.protect_media) or 'off'))
-        print('Visible window protection: ' + ('on' if policy.protect_visible else 'off'))
+        print('Protect: ' + policy.protect)
         print('PID\tDISPLAY\tAPP\tPROCESSES\tIDLE DECISION')
         skipped = []
         for root, members, source in app_families(process_snapshot(), policy, skipped=skipped):

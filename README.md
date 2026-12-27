@@ -20,6 +20,11 @@ visible browsers and apps playing music or video.** Keyboard or mouse input
 resumes them. This can interrupt calls, downloads and builds. Set explicit
 exceptions for anything that must stay running.
 
+**New in 1.6.0** — `protect` replaces `protect_visible`. Set it to
+`"focused"` to keep only the app you were using running in Watching, or
+`"visible"` to keep every app on screen running. `protect_visible` still
+works, with a notice.
+
 **New in 1.5.0** — Hyprland's “not responding” dialog stays hidden for
 10 seconds after the last app resumes. Gaming discovers apps launched on
 hidden workspaces. Scope membership and newly discovered children get
@@ -35,8 +40,9 @@ starting the updated watcher. Use `protect_media = []` for the new default or
 `protect_media = ["*"]` to preserve the old blanket playback exemption.
 For selective protection, name the apps to keep playing. The old list named
 the apps to pause, so copying it would reverse the intent. The old key causes
-a validation error. Check existing values of `idle_minutes`, `protect_visible`
-and `gaming_ignore` too. Explicit values override the new defaults.
+a validation error. Check existing values of `idle_minutes`, `protect`
+and `gaming_ignore` too. 1.6.0 replaces `protect_visible = true` with
+`protect = "visible"` and reads the old key with a notice. Explicit values override the new defaults.
 
 **What changed in 1.3.2:** Hyprland's "not responding" dialog no longer pops
 up for paused apps (`hide_not_responding`), and the tooltip is shorter.
@@ -67,8 +73,19 @@ Hover for the current state, what it does, and the next action.
 
 "On screen" means a window on a workspace that some monitor is showing,
 including a shown special workspace, or a pinned window. A window anywhere in
-an app's process family protects it in Gaming or with `protect_visible = true`. Windows behind a fullscreen
+an app's process family protects it in Gaming or with `protect = "visible"`. Windows behind a fullscreen
 game on the same workspace still count as on screen.
+
+`protect` chooses what Watching keeps running while you are away:
+
+| `protect` | Watching keeps running |
+|---|---|
+| `"none"` (default) | Nothing: every eligible app pauses. |
+| `"focused"` | The app owning the focused window, for example the video you left playing. |
+| `"visible"` | Every app with a window on screen, on any monitor. |
+
+If the window list cannot be read, `focused` and `visible` keep the whole
+display running.
 
 Gaming applies the same eligibility, `ignore`, media and keep-awake rules as
 Watching, plus `gaming_ignore`. Browsers are not special: a paused browser
@@ -77,8 +94,8 @@ in the background while playing (voice chat, a password agent, a launcher) to
 `gaming_ignore`. On Hyprland this requires `hyprctl` and the session's instance
 signature; standalone X11 Gaming requires `xprop` and a window manager exposing
 client PIDs. If Gaming cannot tell what is on screen, it pauses nothing and
-reports an error. Other Wayland compositors can still use Watching, without
-`protect_visible`.
+reports an error. Other Wayland compositors can still use Watching, with
+`protect = "none"`.
 
 Gaming rechecks when Hyprland reports a window opening, closing or
 moving, a workspace or monitor change, a special workspace toggling or a pin,
@@ -375,7 +392,7 @@ using `ss -xHn` and the process's file descriptors. Unknown or conflicting
 displays are skipped. Membership in a shared systemd slice alone never qualifies
 an app. Use `./background-suspend list` to check for `via socket` or
 `keep: unknown display`. This preview evaluates app eligibility independently
-of the current idle state. With visibility protection enabled it marks apps on screen as `keep: on screen`.
+of the current idle state. With `protect` set it marks those apps as `keep: on screen` or `keep: focused`.
 
 ## Defaults and exceptions
 
@@ -387,7 +404,7 @@ Use [`background-suspend.toml`](background-suspend.toml) as the policy reference
 | `respect_inhibitors` | `false`: only input decides idle; app keep-awake requests and Stay Awake are overridden. `true`: see [Keep-awake requests](#keep-awake-requests-respect_inhibitors). |
 | `hide_not_responding` | `true`: Hyprland's "not responding" dialog is off while apps are paused, then restored. `false`: leave it alone. |
 | `restore_dialog_seconds` | 10 seconds after the last resume. Accepts 0 to 3600 whole seconds. |
-| `protect_visible` | `false`. Enable to spare families on screen in Watching. Requires Hyprland or X11. If visibility is unknown, the whole display stays running. |
+| `protect` | `"none"`. `"focused"` keeps the focused app running in Watching; `"visible"` keeps every app on screen running. Requires Hyprland or X11. If the window list is unknown, the whole display stays running. |
 | `gaming_seconds` | 30 by default (0 to 86400). Gaming pauses an app once none of its windows has been on screen this long. |
 | `gaming_ignore` | `[]`. Apps Gaming always leaves running, in addition to `ignore`. |
 | `debug` | `false`. Enable for extra discovery and media details. |

@@ -143,7 +143,15 @@ class GamingTests(IsolatedTest):
 
         media = mock.Mock(stdout=os.fdopen(read, 'rb', buffering=0))
         self.addCleanup(media.stdout.close)
-        with mock.patch.object(vs_watch.subprocess, 'Popen', return_value=media), \
+        real_popen = vs_watch.subprocess.Popen
+
+        def popen(command, *args, **kwargs):
+            # Fake only the media watcher; socket discovery still runs ss.
+            if 'media-watch' in command:
+                return media
+            return real_popen(command, *args, **kwargs)
+
+        with mock.patch.object(vs_watch.subprocess, 'Popen', side_effect=popen), \
              mock.patch.object(vs_watch, 'app_signal', side_effect=apply), \
              self.assertRaisesRegex(RuntimeError, 'Media watcher ended'):
             vs_watch.gaming_watch(policy)

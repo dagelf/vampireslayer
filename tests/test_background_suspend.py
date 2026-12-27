@@ -309,7 +309,8 @@ class PolicyTests(IsolatedTest):
         self.assertFalse(policy.worker_exceptions)
         self.assertFalse(policy.needs_media)
         self.assertEqual(policy.idle_minutes, 1)
-        self.assertFalse(policy.protect_visible or policy.respect_inhibitors)
+        self.assertEqual(policy.protect, 'none')
+        self.assertFalse(policy.respect_inhibitors)
         self.assertEqual((policy.ignore, policy.gaming_ignore, policy.protect_media), ([], [], []))
 
     def test_nested_matches_and_helpers_stay_in_one_family(self):

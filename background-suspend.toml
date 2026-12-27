@@ -9,10 +9,13 @@ icon_style = "banner"
 # CLI --minutes overrides it.
 idle_minutes = 1
 
-# Watching pauses eligible apps even on screen. Enable this to spare a family
-# with a window on a shown workspace, including covered or pinned windows.
-# If visibility is unknown, this option keeps the entire display running.
-protect_visible = false
+# What Watching keeps running while you are away:
+#   "none"     every eligible app pauses, even on screen (default)
+#   "focused"  the app owning the focused window keeps running
+#   "visible"  every app with a window on screen keeps running, on any
+#              monitor, including covered, pinned or scratchpad windows
+# If the window list is unknown, "focused" and "visible" keep the display running.
+protect = "none"
 
 # false (default): only keyboard and mouse input count, so apps that ask to keep
 # the screen awake (a video's wake lock, Omarchy's Stay Awake) are still paused.

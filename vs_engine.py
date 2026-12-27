@@ -12,6 +12,7 @@ from desktop import (
     inhibitor_apps,
     inhibitor_matches,
     omarchy_idle_status,
+    focused_clients,
     visible_clients,
 )
 from suspension import transition
@@ -30,8 +31,10 @@ from vs_processes import (
 class View:
     """What is on screen, for one decision. Gaming keeps hidden_since
     between decisions and reads next_deadline afterwards."""
-    def __init__(self, gaming=False, visible=None, delay=0):
+    def __init__(self, gaming=False, visible=None, delay=0, source=visible_clients, reason='on screen'):
         self.gaming, self.visible, self.delay = gaming, visible, delay
+        # source() re-reads the protected PIDs; reason names them in the log.
+        self.source, self.reason = source, reason
         self.hidden_since = {}
         self.now = time.monotonic()
         self.next_deadline = None
@@ -96,8 +99,8 @@ def exemption(root, members, policy, playing, view=None, vetoes=None):
         if any(p.pid in view.visible for p in members):
             if gaming:
                 view.hidden_since.pop((root.pid, root.started), None)
-            return 'on screen'
-    elif gaming or policy.protect_visible:
+            return view.reason
+    elif gaming or policy.protect != 'none':
         return 'window list unknown'
     if any(p.pid == os.getpid() for p in members):
         return 'controller'
@@ -281,7 +284,7 @@ def catch_up(journal, families, decision, interrupted):
             if not late:
                 continue
             if decision.view is not None and not refreshed:
-                decision.view.visible = visible_clients()
+                decision.view.visible = decision.view.source()
                 if decision.view.visible is None:
                     if decision.view.gaming:
                         raise RuntimeError('Gaming cannot tell which windows are on screen')
@@ -327,6 +330,15 @@ def apply_plan(journal, families, decision, interrupted):
     check_input(interrupted)
 
 
+def protected_view(policy, own):
+    """What Watching keeps running; unknown off this desktop's display."""
+    if policy.protect == 'focused':
+        source, reason = focused_clients, 'focused'
+    else:
+        source, reason = visible_clients, 'on screen'
+    return View(visible=source() if own else None, source=source, reason=reason)
+
+
 def app_signal(name, display=None, playing=None, policy=None, worker_watch=None, view=None,
                interrupted=None):
     """Resume from the journal alone, or plan and reconcile a pause."""
@@ -338,8 +350,8 @@ def app_signal(name, display=None, playing=None, policy=None, worker_watch=None,
         journal.activity = 'gaming' if view and view.gaming else 'idle'
         journal.hide_not_responding = policy.hide_not_responding
         journal.restore_dialog_seconds = policy.restore_dialog_seconds
-        if view is None and policy.protect_visible:
-            view = View(visible=visible_clients() if own_display(display) else None)
+        if view is None and policy.protect != 'none':
+            view = protected_view(policy, own_display(display))
         decision = Decision(policy, playing, view, inhibitor_vetoes(policy), worker_watch)
         try:
             families = decision.plan(display)

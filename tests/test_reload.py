@@ -18,7 +18,7 @@ class ReloadTests(IsolatedTest):
         super().setUp()
         self.base = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.path = self.base / 'settings.toml'
-        self.path.write_text('idle_minutes=1\nprotect_media=[]\nprotect_visible=true\n')
+        self.path.write_text('idle_minutes=1\nprotect_media=[]\nprotect="visible"\n')
         self.config = self.enterContext(PolicyWatch(self.path))
         self.policy = self.config.initial()
 
@@ -28,11 +28,11 @@ class ReloadTests(IsolatedTest):
 
     def test_write_replace_invalid_repair_and_noise(self):
         with self.path.open('w') as stream:
-            stream.write('protect_visible=false')
+            stream.write('protect="none"')
             stream.flush()
             self.assertFalse(select.select([self.config], [], [], 0)[0])
         last = self.reload()
-        self.assertFalse(last.protect_visible)
+        self.assertEqual(last.protect, 'none')
         (self.base / 'unrelated').write_text('debug=true')
         self.assertIsNone(self.reload())
         for contents in ('debug=', 'idle_minutes=0', 'debug="yes"'):
@@ -68,10 +68,10 @@ class ReloadTests(IsolatedTest):
         calls = []
 
         def send(name, scope=None, playing=None, policy=None, *args, **kwargs):
-            calls.append((name, policy.protect_visible))
+            calls.append((name, policy.protect == 'visible'))
             if name == 'SIGSTOP':
-                if policy.protect_visible:
-                    self.path.write_text('idle_minutes=1\nprotect_media=[]\nprotect_visible=false')
+                if policy.protect == 'visible':
+                    self.path.write_text('idle_minutes=1\nprotect_media=[]\nprotect="none"')
                 else:
                     self.path.write_text('idle_minutes=2\nprotect_media=[]')
 
@@ -176,14 +176,14 @@ class ReloadTests(IsolatedTest):
         source = GLib.io_add_watch(self.config.fileno(), GLib.PRIORITY_DEFAULT, GLib.IO_IN, saved)
         timer = GLib.timeout_add(1000, loop.quit)
         try:
-            self.path.write_text('idle_minutes=9\nprotect_visible=false')
+            self.path.write_text('idle_minutes=9\nprotect="none"')
             loop.run()
         finally:
             GLib.source_remove(source)
             if states:
                 GLib.source_remove(timer)
         self.assertEqual(states[0]['idleMinutes'], 9)
-        self.assertFalse(states[0]['protectVisible'])
+        self.assertEqual(states[0]['protect'], 'none')
 
     def test_removal_waits_then_falls_back_and_recreation_wins(self):
         user = self.base / 'user.toml'

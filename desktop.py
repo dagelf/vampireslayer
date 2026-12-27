@@ -160,6 +160,33 @@ def hyprctl_json(what):
     return json.loads(subprocess.check_output(['hyprctl', '-j', what], timeout=2))
 
 
+def focused_clients():
+    """The PID owning the focused window, as a set; empty with no focus.
+    None when unknown."""
+    try:
+        if not os.environ.get('WAYLAND_DISPLAY'):
+            listing = subprocess.check_output(['xprop', '-root', '_NET_ACTIVE_WINDOW'], timeout=1,
+                                              text=True, env={**os.environ, 'LC_ALL': 'C'})
+            match = re.search(r'window id # (0x[0-9a-fA-F]+)', listing)
+            if not match:
+                return None
+            if int(match[1], 16) == 0:
+                return set()
+            owner = subprocess.check_output(['xprop', '-id', match[1], '_NET_WM_PID'], timeout=1,
+                                            text=True, env={**os.environ, 'LC_ALL': 'C'})
+            pid = re.search(r'= ([1-9][0-9]*)$', owner.strip())
+            return {int(pid[1])} if pid else None
+        if not os.environ.get('HYPRLAND_INSTANCE_SIGNATURE'):
+            return None
+        window = hyprctl_json('activewindow')
+        if window == {}:
+            return set()
+        pid = window.get('pid') if isinstance(window, dict) else None
+        return {pid} if type(pid) is int and pid > 0 else None
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return None
+
+
 def visible_clients():
     """PIDs owning a window you can see now: on a workspace shown on any
     monitor (special workspaces too) or pinned. None when unknown."""

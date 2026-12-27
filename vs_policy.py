@@ -25,6 +25,9 @@ def effective_path(path, fallback):
     return path
 
 
+PROTECT = ('none', 'focused', 'visible')
+
+
 @dataclass
 class Policy:
     suspend: list
@@ -35,7 +38,8 @@ class Policy:
     worker_exceptions: bool = False
     icon_style: str = 'banner'
     idle_minutes: int = 1
-    protect_visible: bool = False
+    # Watching keeps these apps running: none, focused or visible.
+    protect: str = 'none'
     # Gaming pauses apps hidden this long, except these, even while you play.
     gaming_seconds: int = 30
     gaming_ignore: list = field(default_factory=list)
@@ -62,6 +66,14 @@ def load_policy(path=CONFIG):
     if 'suspend_media' in data:
         raise ValueError('Replace suspend_media with protect_media. Use [] to pause even during '
                          'playback or ["*"] to keep every playing app running.')
+    if 'protect_visible' in data:
+        # Before 1.6.0 a bool; protect also offers the focused app alone.
+        if 'protect' in data:
+            raise ValueError('Remove protect_visible; protect replaces it')
+        if type(data['protect_visible']) is not bool:
+            raise ValueError('protect_visible must be true or false')
+        data['protect'] = 'visible' if data.pop('protect_visible') else 'none'
+        print(f'protect_visible is obsolete; using protect = "{data["protect"]}"', file=sys.stderr)
     if 'gaming' in data:
         # Before 1.4.0 Gaming paused only listed apps; it now pauses all but gaming_ignore.
         print('Ignoring obsolete setting "gaming"; see gaming_ignore', file=sys.stderr)
@@ -77,9 +89,11 @@ def load_policy(path=CONFIG):
             raise ValueError(f'{key} must be a list of nonempty glob patterns')
         data[key] = value
     for key in ('detect_electron', 'worker_exceptions', 'respect_inhibitors', 'hide_not_responding',
-                'protect_visible', 'debug'):
+                'debug'):
         if key in data and type(data[key]) is not bool:
             raise ValueError(f'{key} must be true or false')
+    if data.get('protect', Policy.protect) not in PROTECT:
+        raise ValueError('protect must be "none", "focused" or "visible"')
     if 'icon_style' in data and not isinstance(data['icon_style'], str):
         raise ValueError('icon_style must be a string')
     minutes = data.get('idle_minutes', Policy.idle_minutes)
@@ -199,6 +213,6 @@ class PolicyWatch:
         self.current = policy
         if self.log:
             print(f'Reloaded {path} (idle_minutes={policy.idle_minutes}, '
-                  f'protect_visible={policy.protect_visible}, protect_media={policy.protect_media!r}, '
+                  f'protect={policy.protect}, protect_media={policy.protect_media!r}, '
                   f'debug={policy.debug})', file=sys.stderr, flush=True)
         return policy
