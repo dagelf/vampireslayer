@@ -21,7 +21,7 @@ import vs_watch
 
 
 class NotRespondingTests(IsolatedTest):
-    """Hyprland's dialog is hidden only while something is paused."""
+    """Exercise dialog changes without touching the compositor or user manager."""
 
     def setUp(self):
         super().setUp()
@@ -29,6 +29,9 @@ class NotRespondingTests(IsolatedTest):
         self.enterContext(mock.patch.dict(os.environ, {'XDG_RUNTIME_DIR': str(self.directory)}))
         self.option = {'bool': True}
         self.calls = []
+        self.schedule = self.enterContext(mock.patch.object(suspension, 'schedule_restore'))
+        self.clock = self.enterContext(mock.patch.object(suspension, 'time'))
+        self.clock.monotonic.return_value = 100.0
 
         def hyprctl(*args):
             self.calls.append(args)
@@ -40,15 +43,55 @@ class NotRespondingTests(IsolatedTest):
             return None
         self.enterContext(mock.patch.object(suspension, 'hyprctl', side_effect=hyprctl))
 
-    def cycle(self, paused, hide=True):
+    def cycle(self, paused, hide=True, delay=0):
         with suspension.transition(None) as journal:
             journal.hide_not_responding = hide
+            journal.restore_dialog_seconds = delay
             if paused:
                 journal.records['pid:1:1'] = {'display': None, 'pid': 1, 'started': 1}
                 journal.keep.add('pid:1:1')
             else:
                 journal.records.clear()
                 journal.save()
+
+    def test_default_grace_restarts_after_another_pause(self):
+        delay = vs_policy.load_policy().restore_dialog_seconds
+        self.assertEqual(delay, 10)
+        directory = suspension.runtime_dir()
+        self.cycle(True, delay=delay)
+        self.cycle(False)
+        self.schedule.assert_called_once_with(directory, 110.0)
+        self.assertFalse(self.option['bool'])
+        self.clock.monotonic.return_value = 105
+        self.cycle(True, delay=delay)
+        self.clock.monotonic.return_value = 110
+        suspension.restore_due(directory)
+        self.assertFalse(self.option['bool'])
+        self.cycle(False)
+        self.schedule.assert_called_with(directory, 120)
+        self.clock.monotonic.return_value = 119.9
+        suspension.restore_due(directory)
+        self.assertFalse(self.option['bool'])
+        self.clock.monotonic.return_value = 120
+        suspension.restore_due(directory)
+        self.assertTrue(self.option['bool'])
+        self.assertFalse((directory / 'anr.json').exists())
+
+    def test_recovery_does_not_extend_deadline_or_restore_another_session(self):
+        directory = suspension.runtime_dir()
+        with mock.patch.dict(os.environ, HYPRLAND_INSTANCE_SIGNATURE='one'):
+            self.cycle(True, delay=7)
+            self.cycle(False)
+            self.clock.monotonic.return_value = 105
+            engine.app_signal('SIGCONT')
+            self.assertEqual(json.loads((directory / 'anr.json').read_text())['restore_at'], 107)
+            self.schedule.assert_called_once()
+        self.clock.monotonic.return_value = 108
+        suspension.restore_due(directory)
+        self.assertFalse(self.option['bool'])
+        with mock.patch.dict(os.environ, HYPRLAND_INSTANCE_SIGNATURE='one'):
+            suspension.restore_due(directory)
+        self.assertTrue(self.option['bool'])
 
     def test_hidden_while_paused_then_restored(self):
         self.cycle(True)
@@ -129,12 +172,45 @@ class NotRespondingTests(IsolatedTest):
         subprocess.run([sys.executable, '-B', '-c', code], check=False,
                        cwd=Path(suspension.__file__).parent)
         saved = next(self.directory.glob('vampireslayer-*/anr.json'))
-        self.assertEqual(json.loads(saved.read_text()), {'enabled': True, 'instance': ''})
+        self.assertEqual(json.loads(saved.read_text())['delay'], 10)
         self.option = {'bool': False}  # As the crashed run left it.
         with mock.patch.object(suspension, 'release'):
             engine.app_signal('SIGCONT')
+        self.assertFalse(self.option['bool'])
+        self.clock.monotonic.return_value = 110
+        suspension.restore_due(suspension.runtime_dir())
         self.assertEqual(self.option, {'bool': True})
         self.assertFalse(saved.exists())
+
+
+class RestoreTimerTests(IsolatedTest):
+    def test_external_timer_receives_session_and_remaining_delay(self):
+        directory = suspension.runtime_dir()
+        with mock.patch.dict(os.environ, HYPRLAND_INSTANCE_SIGNATURE='synthetic'), \
+             mock.patch.object(suspension, 'time') as clock, \
+             mock.patch.object(subprocess, 'run') as run:
+            clock.monotonic.return_value = 3
+            self.assertTrue(suspension.schedule_restore(directory, 10))
+            command = run.call_args.args[0]
+            self.assertIn('--on-active=7000ms', command)
+            self.assertIn('--setenv=HYPRLAND_INSTANCE_SIGNATURE', command)
+            self.assertIn('--setenv=XDG_RUNTIME_DIR', command)
+            self.assertEqual(command[-1], '--restore-dialog')
+
+    def test_worker_does_not_restore_while_any_display_is_paused(self):
+        directory = suspension.runtime_dir()
+        record = {'instance': '', 'enabled': True, 'restore_at': 0}
+        suspension.save_dialog(directory / 'anr.json', record)
+        journal = suspension.Journal(directory / 'stops.json')
+        journal.records['another-display'] = {'display': ':other'}
+        journal.save()
+        with mock.patch.object(suspension, 'set_anr_dialog') as restore:
+            suspension.restore_due(directory)
+            restore.assert_not_called()
+            journal.records.clear()
+            journal.save()
+            suspension.restore_due(directory)
+            restore.assert_called_once_with(True)
 
 
 class RecoveryTests(IsolatedTest):
@@ -367,6 +443,28 @@ class DesktopTests(IsolatedTest):
         engine.app_signal('SIGSTOP', display, set(), policy, interrupted=lambda: next(answers))
         fixtures.IdleTests.assert_state(self, pids, False)
 
+    def test_interrupted_pid_batch_only_resumes_attempted_targets(self):
+        display = f':partial-{os.getpid()}'
+        family = fixtures.IdleTests.browser(self, display)
+        with mock.patch.object(signal, 'pidfd_send_signal', wraps=signal.pidfd_send_signal) as send:
+            engine.app_signal('SIGSTOP', display, set(), interrupted=lambda: send.called)
+            self.assertEqual([call.args[1] for call in send.call_args_list],
+                             [signal.SIGSTOP, signal.SIGCONT])
+        fixtures.IdleTests.assert_state(self, family, False)
+        self.assertFalse(suspension.Journal(suspension.runtime_dir() / 'stops.json').records)
+
+    def test_each_initial_target_pinned_once_and_resume_needs_no_scan(self):
+        display = f':many-{os.getpid()}'
+        families = [fixtures.IdleTests.browser(self, display) for _ in range(4)]
+        with mock.patch.object(engine, 'pin', wraps=engine.pin) as pin, \
+             mock.patch.object(engine, 'process_snapshot', wraps=engine.process_snapshot) as scan:
+            engine.app_signal('SIGSTOP', display, set())
+            self.assertCountEqual([call.args[0].pid for call in pin.call_args_list],
+                                  [pid for family in families for pid in family])
+            self.assertEqual(scan.call_count, 2)
+            engine.app_signal('SIGCONT', display)
+            self.assertEqual(scan.call_count, 2)
+
     def test_late_exemption_releases_the_entire_family(self):
         display = f':late-protected-{os.getpid()}'
         root, child = fixtures.IdleTests.browser(self, display, name='slack', child_name='node')
@@ -490,7 +588,8 @@ class DesktopTests(IsolatedTest):
             self.assertEqual((policy.gaming_ignore, policy.gaming_seconds, policy.protect_visible, policy.debug),
                              ([], 0, False, True))
             for text in ('gaming_seconds = -1', 'gaming_seconds = 1.5', 'protect_visible = 1',
-                         'gaming_ignore = "discord"'):
+                         'gaming_ignore = "discord"', 'restore_dialog_seconds = -1',
+                         'restore_dialog_seconds = true', 'restore_dialog_seconds = 3601'):
                 config.write_text(text)
                 with self.assertRaises(ValueError):
                     vs_policy.load_policy(config)

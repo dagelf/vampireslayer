@@ -24,12 +24,16 @@ def app_scope(pid):
     return found[:2] if found and found[2] else None
 
 
-def scope_of(pid):
+def scope_of(pid, *, strict=False):
     """(path, unit, dedicated) for pid's app scope, or None."""
     try:
         group = next(line[3:] for line in (PROC / str(pid) / 'cgroup').read_text().splitlines()
                      if line.startswith('0::'))
-    except (OSError, StopIteration):
+    except StopIteration:
+        return None
+    except OSError:
+        if strict:
+            raise
         return None
     parts = Path(group).parts
     # Never operate on a shared login session, user manager or arbitrary unit.
@@ -85,7 +89,7 @@ class Scope:
 
 def inspect_scope(root, pids):
     """Return a verified scope, or None for per-PID suspension."""
-    found = scope_of(root)
+    found = scope_of(root, strict=True)
     if found is None:
         return None
     path, unit, dedicated = found

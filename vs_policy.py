@@ -47,6 +47,7 @@ class Policy:
     respect_inhibitors: bool = False
     # Hide Hyprland's "not responding" dialog while apps are paused.
     hide_not_responding: bool = True
+    restore_dialog_seconds: int = 10
     # Set by --omarchy at run time, never from TOML.
     omarchy: bool = field(default=False, metadata={'runtime': True})
 
@@ -87,6 +88,9 @@ def load_policy(path=CONFIG):
     seconds = data.get('gaming_seconds', Policy.gaming_seconds)
     if type(seconds) is not int or not 0 <= seconds <= 86400:
         raise ValueError('gaming_seconds must be an integer between 0 and 86400')
+    delay = data.get('restore_dialog_seconds', Policy.restore_dialog_seconds)
+    if type(delay) is not int or not 0 <= delay <= 3600:
+        raise ValueError('restore_dialog_seconds must be an integer between 0 and 3600')
     return Policy(**data)
 
 
@@ -179,6 +183,10 @@ class PolicyWatch:
         path = self.path
         try:
             path = effective_path(self.path, self.fallback)
+            if expired and path == self.path and self.path.exists():
+                # Recreated but no close-write or move-in yet. The writer may
+                # have produced syntactically valid, incomplete TOML.
+                return None
             if not expired and self.path not in changed and path not in changed:
                 return None
             policy = self.read(path)

@@ -1,15 +1,20 @@
 """Track pending stops across watcher exits, independently of app policy."""
 import fcntl
 import json
+import math
 import os
 import signal
 import subprocess
+import sys
 import tempfile
+import threading
+import time
 from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
 
 from app_freezer import CGROUP, SCOPE
+from vs_policy import Policy
 
 
 def runtime_dir():
@@ -65,6 +70,7 @@ class Journal:
         self.keep = set()
         self.dirty = False
         # Set by a caller that may stop apps; restoring never depends on it.
+        self.restore_dialog_seconds = Policy.restore_dialog_seconds
         self.hide_not_responding = None  # Resume-only transitions have no policy.
 
     def save(self):
@@ -140,7 +146,7 @@ class Journal:
                 print('Nothing to pause', flush=True)
             print(f'Total: {total} processes paused', flush=True)
         status = {'activity': 'paused' if total else self.activity,
-                      'pausedApps': sorted(counts), 'pausedProcesses': total}
+                  'pausedApps': sorted(counts), 'pausedProcesses': total}
         try:
             with tempfile.NamedTemporaryFile(mode='w', dir=self.path.parent, delete=False) as file:
                 json.dump(status, file)
@@ -209,42 +215,129 @@ def set_anr_dialog(enabled):
             or hyprctl('keyword', ANR, value) == 'ok')
 
 
-def quiet_not_responding(directory, paused, hide):
-    """Hide Hyprland's dialog while anything is paused, then put back the
-    user's setting. The saved setting survives crashes; any later
-    transition with nothing paused restores it."""
+def save_dialog(path, record):
+    with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as file:
+        json.dump(record, file)
+    os.replace(file.name, path)
+
+
+def read_dialog(path):
+    try:
+        record = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(record, dict) or type(record.get('enabled')) is not bool:
+        return None
+    delay = record.get('delay', Policy.restore_dialog_seconds)
+    if type(delay) is not int or not 0 <= delay <= 3600:
+        record['delay'] = Policy.restore_dialog_seconds
+    deadline = record.get('restore_at')
+    if type(deadline) not in (float, int) or not 0 <= deadline <= time.monotonic() + 3600:
+        record.pop('restore_at', None)
+        record.pop('scheduled', None)
+    return record
+
+
+def restore_dialog(saved, record):
+    if not record['enabled'] or set_anr_dialog(True):
+        saved.unlink(missing_ok=True)
+
+
+def restore_due(directory):
+    """A stale timer must never enable the dialog during a new pause."""
+    with (directory / 'lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        saved = directory / 'anr.json'
+        record = read_dialog(saved)
+        if not record or record.get('instance') != os.environ.get('HYPRLAND_INSTANCE_SIGNATURE', ''):
+            return
+        deadline = record.get('restore_at')
+        if deadline is None or time.monotonic() < deadline:
+            return
+        if not Journal(directory / 'stops.json').records:
+            restore_dialog(saved, record)
+
+
+_local_timers = {}
+
+
+def cancel_local_timer(directory):
+    scheduled = _local_timers.pop(directory, None)
+    if scheduled is not None:
+        scheduled[1].cancel()
+
+
+def schedule_restore(directory, deadline):
+    """Use a one-shot timer independent of the service being stopped."""
+    scheduled = _local_timers.get(directory)
+    if scheduled is not None and scheduled[0] == deadline and scheduled[1].is_alive():
+        return False
+    cancel_local_timer(directory)
+    remaining = max(0, deadline - time.monotonic())
+    command = ['systemd-run', '--user', '--quiet', '--collect',
+               f'--on-active={math.ceil(remaining * 1000)}ms', '--timer-property=AccuracySec=50ms',
+               '--setenv=HYPRLAND_INSTANCE_SIGNATURE', '--expand-environment=no']
+    if os.environ.get('XDG_RUNTIME_DIR'):
+        command.append('--setenv=XDG_RUNTIME_DIR')
+    try:
+        subprocess.run([*command, sys.executable, str(Path(__file__).resolve()), '--restore-dialog'],
+                       check=True, timeout=2, capture_output=True)
+    except (OSError, subprocess.SubprocessError):
+        # Standalone without a user manager. The foreground watcher stays
+        # responsive, and a one-shot resume waits for its own cleanup on exit.
+        timer = threading.Timer(max(0, deadline - time.monotonic()), restore_due, (directory,))
+        _local_timers[directory] = deadline, timer
+        timer.start()
+        return False
+    return True
+
+
+def quiet_not_responding(directory, paused, hide, delay):
+    """Persist the original preference and the deadline across service restarts."""
     saved = directory / 'anr.json'
     instance = os.environ.get('HYPRLAND_INSTANCE_SIGNATURE', '')
-    try:
-        record = json.loads(saved.read_text())
-        if not isinstance(record, dict):
-            raise TypeError
-    except FileNotFoundError:
-        record = None
-    except (OSError, ValueError, TypeError):
-        record = {}  # Unreadable: nothing trustworthy to restore.
+    record = read_dialog(saved)
     if record is not None and record.get('instance') != instance:
         if not instance:
-            return  # A resume outside Hyprland cannot identify a replacement session.
-        # A Hyprland session that has ended took its runtime setting with it.
+            return  # An invocation outside Hyprland cannot identify a new session.
         saved.unlink(missing_ok=True)
         record = None
+    if paused:
+        cancel_local_timer(directory)
     if paused and hide is not False:
-        if not hide or record is not None:
-            return
-        enabled = anr_dialog()
-        if enabled is None:
-            return
-        with tempfile.NamedTemporaryFile(mode='w', dir=directory, delete=False) as file:
-            json.dump({'enabled': enabled, 'instance': instance}, file)
-        os.replace(file.name, saved)
-        if enabled:
-            set_anr_dialog(False)
-    elif record is not None:
-        # Keep the saved setting until it is really back, to retry later.
-        if record.get('enabled') is True and not set_anr_dialog(True):
-            return
-        saved.unlink(missing_ok=True)
+        if record is None:
+            if not hide:
+                return
+            enabled = anr_dialog()
+            if enabled is None:
+                return
+            save_dialog(saved, {'enabled': enabled, 'instance': instance, 'delay': delay})
+            if enabled:
+                set_anr_dialog(False)
+        elif 'restore_at' in record or (hide and record.get('delay') != delay):
+            record.pop('restore_at', None)
+            record.pop('scheduled', None)
+            if hide:
+                record['delay'] = delay
+            save_dialog(saved, record)
+        return
+    if record is None:
+        return
+    if paused or not record['enabled']:
+        # Explicitly disabling hiding mid-pause, or an already disabled dialog.
+        restore_dialog(saved, record)
+        return
+    now = time.monotonic()
+    if 'restore_at' not in record:
+        record['restore_at'] = now + record.get('delay', Policy.restore_dialog_seconds)
+        save_dialog(saved, record)
+    if record['restore_at'] <= now:
+        restore_dialog(saved, record)
+    elif not record.get('scheduled') and schedule_restore(directory, record['restore_at']):
+        # An independent systemd timer survives watcher restarts. A local
+        # fallback needs rearming if the watcher dies during the grace period.
+        record['scheduled'] = True
+        save_dialog(saved, record)
 
 
 @contextmanager
@@ -263,4 +356,9 @@ def transition(display):
             try:
                 journal.reconcile(display)
             finally:
-                quiet_not_responding(directory, bool(journal.records), journal.hide_not_responding)
+                quiet_not_responding(directory, bool(journal.records), journal.hide_not_responding,
+                                     journal.restore_dialog_seconds)
+
+
+if __name__ == '__main__' and sys.argv[1:] == ['--restore-dialog']:
+    restore_due(runtime_dir())

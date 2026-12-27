@@ -59,6 +59,20 @@ class PluginTests(IsolatedTest):
             path.write_text('icon_style = "fanged-skull"\n')
             self.assertEqual(service.icon_style(), 'fanged-skull')
 
+    def test_policy_defaults_and_explicit_zero_reach_widget(self):
+        from vs_policy import Policy, load_policy
+        defaults = Policy([], [], [], [])
+        bundled = load_policy()
+        self.assertEqual(service.settings(defaults), service.settings(bundled))
+        for attr in ('worker_exceptions', 'detect_electron', 'hide_not_responding', 'restore_dialog_seconds', 'debug'):
+            self.assertEqual(getattr(defaults, attr), getattr(bundled, attr))
+        self.assertFalse(bundled.needs_media)
+        path = service.user_config()
+        path.parent.mkdir(parents=True)
+        path.write_text('gaming_seconds = 0')
+        self.assertEqual(service.settings()['gamingSeconds'], 0)
+        self.assertEqual(load_policy(path).suspend, [])
+
     def test_manifest_and_opening(self):
         manifest = json.loads((ROOT / 'manifest.json').read_text())
         self.assertEqual(manifest['id'], 'dagelf.vampireslayer')

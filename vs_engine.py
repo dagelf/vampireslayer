@@ -37,12 +37,14 @@ class View:
         self.next_deadline = None
         self.seen = set()
 
-    def due(self, root):
-        """Gaming: has every window of this app been off screen long enough?"""
+    def hidden_deadline(self, root):
+        """Count hidden time even while a worker or player keeps the app awake."""
         key = (root.pid, root.started)
         self.seen.add(key)
-        since = self.hidden_since.setdefault(key, self.now)
-        deadline = since + self.delay
+        return self.hidden_since.setdefault(key, self.now) + self.delay
+
+    def due(self, deadline):
+        """Only eligible families need a wakeup at their deadline."""
         if deadline <= self.now:
             return True
         self.next_deadline = min(self.next_deadline or deadline, deadline)
@@ -99,6 +101,8 @@ def exemption(root, members, policy, playing, view=None, vetoes=None):
         return 'window list unknown'
     if any(p.pid == os.getpid() for p in members):
         return 'controller'
+    if gaming:
+        deadline = view.hidden_deadline(root)
     if vetoes and any(inhibitor_matches(app, members) for app in vetoes):
         return 'keeping screen awake'
     if policy.worker_exceptions and any(matches(policy.background_workers, p.worker_names) for p in members):
@@ -108,7 +112,7 @@ def exemption(root, members, policy, playing, view=None, vetoes=None):
             return 'media unknown'
         if any(p.pid in playing for p in members):
             return 'playing'
-    if gaming and not view.due(root):
+    if gaming and not view.due(deadline):
         return f'off screen for less than {view.delay} s'
     return None
 
@@ -333,6 +337,7 @@ def app_signal(name, display=None, playing=None, policy=None, worker_watch=None,
         policy = policy if policy is not None else load_policy()
         journal.activity = 'gaming' if view and view.gaming else 'idle'
         journal.hide_not_responding = policy.hide_not_responding
+        journal.restore_dialog_seconds = policy.restore_dialog_seconds
         if view is None and policy.protect_visible:
             view = View(visible=visible_clients() if own_display(display) else None)
         decision = Decision(policy, playing, view, inhibitor_vetoes(policy), worker_watch)

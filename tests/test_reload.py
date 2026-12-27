@@ -110,6 +110,15 @@ class ReloadTests(IsolatedTest):
         self.assertTrue(updated.needs_media)
         send.assert_called_once_with('SIGCONT', ':reload')
 
+    def test_stuck_helper_is_killed_reaped_and_closed(self):
+        child = mock.Mock()
+        child.wait.side_effect = [vs_watch.subprocess.TimeoutExpired('helper', 1), 0]
+        vs_watch.stop_helper(child)
+        child.terminate.assert_called_once()
+        child.kill.assert_called_once()
+        self.assertEqual(child.wait.call_count, 2)
+        child.stdout.close.assert_called_once()
+
     def test_save_starts_and_stops_media_monitor_without_polling(self):
         sockets = self.base / 'sockets'
         sockets.mkdir()
@@ -223,3 +232,20 @@ class ReloadTests(IsolatedTest):
             policy = config.initial()
             user.unlink()
             self.assertEqual(vs_watch.watch(420, policy, config=config).idle_minutes, 1)
+
+    def test_slow_recreation_never_loads_a_partial_policy(self):
+        user = self.base / 'slow.toml'
+        user.write_text('ignore=["slack"]')
+        with PolicyWatch(user, self.path) as config, mock.patch('time.monotonic') as now:
+            config.initial()
+            now.return_value = 0
+            user.unlink()
+            config.reload()
+            with user.open('w') as stream:
+                stream.write('idle_minutes=2\n')
+                stream.flush()
+                now.return_value = 1
+                self.assertIsNone(config.reload())
+                self.assertEqual(config.current.ignore, ['slack'])
+                stream.write('ignore=["code"]')
+            self.assertEqual(config.reload().ignore, ['code'])

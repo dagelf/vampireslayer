@@ -79,6 +79,24 @@ class GamingTests(IsolatedTest):
         view.visible = set()
         self.assertIsNotNone(engine.exemption(root, [root], policy, set(), view))
 
+    def test_playback_does_not_restart_hidden_timer_or_transfer_it_to_a_reused_pid(self):
+        policy = self.policy(30)
+        policy.protect_media = ['*']
+        root = vs_processes.Process(10, 1, 5, ('slack',), '/opt/slack/slack', self.display)
+        view = engine.View(gaming=True, visible=set(), delay=30)
+        self.assertEqual(engine.exemption(root, [root], policy, {10}, view), 'playing')
+        view.forget_unseen()
+        self.assertIsNone(view.next_deadline)
+        view.now += 31
+        self.assertIsNone(engine.exemption(root, [root], policy, set(), view))
+        view.forget_unseen()
+        root.started += 1
+        self.assertIsNotNone(engine.exemption(root, [root], policy, set(), view))
+        view.forget_unseen()
+        self.assertEqual(view.hidden_since, {(10, 6): view.now})
+        view.forget_unseen()
+        self.assertFalse(view.hidden_since)
+
     def test_deadline_wakes_the_loop_once(self):
         policy = self.policy(seconds=30)
         calls = []
@@ -168,7 +186,8 @@ class GamingTests(IsolatedTest):
         view = engine.View(gaming=True, delay=30)
         windows = set()
         with mock.patch.object(vs_watch, 'visible_clients', return_value=windows), \
-             mock.patch.object(vs_watch.time, 'monotonic') as now:
+             mock.patch.object(vs_watch, 'time') as clock:
+            now = clock.monotonic
             now.return_value = 10
             self.assertIsNone(vs_watch.gaming_apply(policy, set(), self.display, view))
             family = self.browser(self.display, name='slack')

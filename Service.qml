@@ -10,8 +10,8 @@ Item {
     property string mode: "suspended"
     property string iconStyle: "banner"
     property string activeState: "unknown"
-    property int idleMinutes: 1
-    property int gamingSeconds: 30
+    property int idleMinutes: 0
+    property int gamingSeconds: 0
     property var gamingIgnore: []
     property bool protectVisible: false
     property string activity: "active"
@@ -50,8 +50,8 @@ Item {
             mode = state.mode;
             iconStyle = typeof state.iconStyle === "string" ? state.iconStyle : "banner";
             activeState = state.activeState;
-            idleMinutes = state.idleMinutes || 1;
-            gamingSeconds = typeof state.gamingSeconds === "number" ? state.gamingSeconds : 30;
+            if (typeof state.idleMinutes === "number") idleMinutes = state.idleMinutes;
+            if (typeof state.gamingSeconds === "number") gamingSeconds = state.gamingSeconds;
             gamingIgnore = Array.isArray(state.gamingIgnore) ? state.gamingIgnore : [];
             protectVisible = state.protectVisible === true;
             activity = state.activity || "active";
