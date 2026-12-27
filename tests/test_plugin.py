@@ -3,14 +3,15 @@ import importlib.machinery
 import importlib.util
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import uuid
 import unittest
-from isolated import IsolatedTest
+import uuid
+from pathlib import Path
 from unittest import mock
+
+from isolated import IsolatedTest
 
 ROOT = Path(__file__).resolve().parent.parent
 loader = importlib.machinery.SourceFileLoader('plugin_service', str(ROOT / 'plugin-service'))
@@ -97,9 +98,9 @@ class PluginTests(IsolatedTest):
 
     def test_active_legacy_service_is_not_changed(self):
         with mock.patch.object(sys, 'argv', ['plugin-service', 'start']), \
-             mock.patch.object(service.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)) as run:
-            with self.assertRaises(RuntimeError):
-                service.main()
+             mock.patch.object(service.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)) as run, \
+             self.assertRaises(RuntimeError):
+            service.main()
         self.assertEqual(run.call_count, 1)
 
     def test_explicit_config_takes_precedence_over_user_copy(self):
@@ -138,9 +139,9 @@ class PluginTests(IsolatedTest):
                 return subprocess.CompletedProcess(command, 0, 'loaded\n', '')
             self.fail('A new service must not start after failed stop')
         with mock.patch.object(sys, 'argv', ['plugin-service', 'gaming']), \
-             mock.patch.object(service.subprocess, 'run', side_effect=run):
-            with self.assertRaisesRegex(RuntimeError, 'Stop denied'):
-                service.main()
+             mock.patch.object(service.subprocess, 'run', side_effect=run), \
+             self.assertRaisesRegex(RuntimeError, 'Stop denied'):
+            service.main()
 
     def test_gaming_runs_managed_backend_with_cleanup(self):
         command = service.service_command(mode='gaming')
@@ -170,7 +171,7 @@ class LiveSystemdTests(unittest.TestCase):
             command[command.index('--unit=' + service.UNIT)] = '--unit=' + unit
             try:
                 for crash in (False, True):
-                    subprocess.run(command, check=True, capture_output=True)
+                    subprocess.run(command, check=True)
                     if crash:
                         subprocess.run(['systemctl', '--user', 'kill', '--signal=KILL',
                                         '--kill-whom=main', unit], check=True)
@@ -178,7 +179,7 @@ class LiveSystemdTests(unittest.TestCase):
                     self.assertTrue(marker.exists(), 'resume cleanup did not run')
                     marker.unlink()
             finally:
-                subprocess.run(['systemctl', '--user', 'stop', unit], capture_output=True)
+                subprocess.run(['systemctl', '--user', 'stop', unit], capture_output=True, check=False)
 
 
 if __name__ == '__main__':

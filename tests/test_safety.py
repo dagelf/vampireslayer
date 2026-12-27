@@ -1,19 +1,23 @@
 """Only disposable children on a synthetic display receive signals."""
 import json
 import os
-from pathlib import Path
 import signal
 import subprocess
 import sys
 import tempfile
-import unittest
-from isolated import IsolatedTest
+from pathlib import Path
 from unittest import mock
 
 import test_background_suspend as fixtures
+from isolated import IsolatedTest
 from test_background_suspend import app
+
 import desktop
 import suspension
+import vs_engine as engine
+import vs_policy
+import vs_processes
+import vs_watch
 
 
 class NotRespondingTests(IsolatedTest):
@@ -40,7 +44,7 @@ class NotRespondingTests(IsolatedTest):
         with suspension.transition(None) as journal:
             journal.hide_not_responding = hide
             if paused:
-                journal.records['pid:1:1'] = dict(display=None, pid=1, started=1)
+                journal.records['pid:1:1'] = {'display': None, 'pid': 1, 'started': 1}
                 journal.keep.add('pid:1:1')
             else:
                 journal.records.clear()
@@ -108,7 +112,7 @@ class NotRespondingTests(IsolatedTest):
             path.write_text("untouched")
         class Probe(IsolatedTest):
             def runTest(self):
-                app.app_signal("SIGCONT")
+                engine.app_signal("SIGCONT")
                 subprocess.run([fixtures.SCRIPT, "resume"], check=True)
         Probe().debug()
         self.assertEqual([path.read_text() for path in paths], ["untouched"] * 3)
@@ -122,13 +126,13 @@ class NotRespondingTests(IsolatedTest):
                 '    j.save()\n'
                 'os._exit(9)')  # Dies without resuming.
         # A run that paused something and then died leaves the saved setting.
-        subprocess.run([sys.executable, '-B', '-c', code],
+        subprocess.run([sys.executable, '-B', '-c', code], check=False,
                        cwd=Path(suspension.__file__).parent)
         saved = next(self.directory.glob('vampireslayer-*/anr.json'))
         self.assertEqual(json.loads(saved.read_text()), {'enabled': True, 'instance': ''})
         self.option = {'bool': False}  # As the crashed run left it.
         with mock.patch.object(suspension, 'release'):
-            app.app_signal('SIGCONT')
+            engine.app_signal('SIGCONT')
         self.assertEqual(self.option, {'bool': True})
         self.assertFalse(saved.exists())
 
@@ -148,10 +152,10 @@ class RecoveryTests(IsolatedTest):
         cfg = self.directory / 'test.toml'
         script = Path(app.__file__)
         for text in ('ignore = ["firefox"]', 'bad = ['):
-            code = ('from test_background_suspend import app; import os,sys; '
-                    'app.app_signal("SIGSTOP", sys.argv[1], set()); os._exit(7)')
-            result = subprocess.run([sys.executable, '-B', '-c', code, self.display],
-                                    cwd=Path(__file__).parent)
+            code = ('import vs_engine as engine; import os,sys; '
+                    'engine.app_signal("SIGSTOP", sys.argv[1], set()); os._exit(7)')
+            result = subprocess.run([sys.executable, '-B', '-c', code, self.display], check=False,
+                                    cwd=Path(__file__).parent.parent)
             self.assertEqual(result.returncode, 7)
             self.assert_state(pids, True)
             cfg.write_text(text)
@@ -163,18 +167,18 @@ class RecoveryTests(IsolatedTest):
         second = self.browser(self.display + 'b')
         os.kill(first[0], signal.SIGSTOP)
         self.assert_state(first[:1], True)
-        app.app_signal('SIGSTOP', self.display, set())
-        app.app_signal('SIGSTOP', self.display + 'b', set())
-        app.app_signal('SIGCONT', self.display)
+        engine.app_signal('SIGSTOP', self.display, set())
+        engine.app_signal('SIGSTOP', self.display + 'b', set())
+        engine.app_signal('SIGCONT', self.display)
         self.assert_state(first[1:], False)
         self.assert_state([first[0], *second], True)
-        app.app_signal('SIGCONT')
+        engine.app_signal('SIGCONT')
         self.assert_state(second, False)
         self.assert_state(first[:1], True)
 
     def test_orphans_and_partial_failure_remain_recoverable(self):
         root, child = self.browser(self.display)
-        app.app_signal('SIGSTOP', self.display, set())
+        engine.app_signal('SIGSTOP', self.display, set())
         self.assert_state([root, child], True)
         release_child = suspension.release
 
@@ -183,23 +187,23 @@ class RecoveryTests(IsolatedTest):
                 raise PermissionError('denied')
             release_child(record)
 
-        with mock.patch.object(suspension, 'release', side_effect=fail_root) as release:
-            with self.assertRaisesRegex(RuntimeError, 'denied'):
-                app.app_signal('SIGCONT')
-            self.assertEqual(release.call_count, 2)
+        with mock.patch.object(suspension, 'release', side_effect=fail_root) as release, \
+             self.assertRaisesRegex(RuntimeError, 'denied'):
+            engine.app_signal('SIGCONT')
+        self.assertEqual(release.call_count, 2)
         self.assert_state([child], False)
         with suspension.transition(None) as journal:
             self.assertEqual(len(journal.records), 1)
         # Repeat with a disappeared root. Recovery cannot depend on ancestry.
-        app.app_signal('SIGSTOP', self.display, set())
+        engine.app_signal('SIGSTOP', self.display, set())
         self.assert_state([root, child], True)
         os.kill(root, signal.SIGKILL)
-        app.app_signal('SIGCONT')
+        engine.app_signal('SIGCONT')
         self.assert_state([child], False)
 
     def test_recycled_pid_and_replaced_scope(self):
         with mock.patch.object(signal, 'pidfd_send_signal') as send:
-            suspension.release(dict(pid=os.getpid(), started=-1))
+            suspension.release({'pid': os.getpid(), 'started': -1})
             send.assert_not_called()
         unit = self.directory / 'firefox-browser.scope'
         unit.mkdir()
@@ -212,9 +216,9 @@ class RecoveryTests(IsolatedTest):
                 self.assertFalse(journal.records)
                 frozen.write_text('0')
                 self.assertTrue(journal.claim_scope(unit, self.display))
-            suspension.release(dict(scope=str(unit), inode=-1))
+            suspension.release({'scope': str(unit), 'inode': -1})
             run.assert_not_called()
-            app.app_signal('SIGCONT')
+            engine.app_signal('SIGCONT')
             self.assertEqual(run.call_args.args[0], ['systemctl', '--user', 'thaw', unit.name])
 
 
@@ -227,9 +231,9 @@ class DesktopTests(IsolatedTest):
         with mock.patch.dict(os.environ, {'WAYLAND_DISPLAY': '/tmp/session one/wayland-1', 'DISPLAY': ':0'}), \
              mock.patch.object(desktop, 'socket_snapshot', return_value={'socket:[22]': 'server'}) as snap, \
              mock.patch.object(desktop, 'connections') as peers:
-            sockets = desktop.DesktopSockets(app.wayland_scope(os.environ))
+            sockets = desktop.DesktopSockets(vs_processes.wayland_scope(os.environ))
             peers.return_value = {'a': '/tmp/session one/wayland-1', 'b': '@/tmp/.X11-unix/X0'}
-            self.assertEqual(sockets.resolve(10), app.wayland_scope(os.environ))
+            self.assertEqual(sockets.resolve(10), vs_processes.wayland_scope(os.environ))
             peers.return_value['c'] = '/tmp/.X11-unix/X9'
             self.assertEqual(sockets.resolve(10), '')
             peers.return_value = {'c': '/tmp/.X11-unix/X9'}
@@ -237,22 +241,22 @@ class DesktopTests(IsolatedTest):
             snap.assert_called_once()
 
     def test_chrome_without_environment_and_password_managers_follow_policy(self):
-        policy = app.load_policy()
-        chrome = app.Process(10, 1, 1, ('chrome --profile=local',), '/opt/chrome', '')
+        policy = vs_policy.load_policy()
+        chrome = vs_processes.Process(10, 1, 1, ('chrome --profile=local',), '/opt/chrome', '')
         with mock.patch.object(desktop.DesktopSockets, 'resolve', return_value='wayland:/tmp/test'):
-            families = app.app_families({10: chrome}, policy, 'wayland:/tmp/test')
+            families = vs_processes.app_families({10: chrome}, policy, 'wayland:/tmp/test')
             self.assertEqual(families[0][2], 'list via socket')
         # No hardcoded exemption: password managers pause unless the user ignores them.
         for name in ('1Password', 'bitwarden', '1password-agent'):
-            helper = app.Process(11, 10, 2, (name,), '/opt/' + name, '')
-            self.assertIsNone(app.exemption(chrome, [chrome, helper], policy, set()))
+            helper = vs_processes.Process(11, 10, 2, (name,), '/opt/' + name, '')
+            self.assertIsNone(engine.exemption(chrome, [chrome, helper], policy, set()))
         policy.ignore = ['1password*', 'bitwarden*']
         for name in ('1Password', 'bitwarden', '1password-agent'):
-            helper = app.Process(11, 10, 2, (name,), '/opt/' + name, '')
-            self.assertEqual(app.exemption(chrome, [chrome, helper], policy, set()), 'ignored')
+            helper = vs_processes.Process(11, 10, 2, (name,), '/opt/' + name, '')
+            self.assertEqual(engine.exemption(chrome, [chrome, helper], policy, set()), 'ignored')
 
     def test_omarchy_status_target_fallback_and_invalid_status(self):
-        state = json.dumps(dict(enabled=True, stayAwake=False, appInhibitors=[]))
+        state = json.dumps({'enabled': True, 'stayAwake': False, 'appInhibitors': []})
         missing = subprocess.CalledProcessError(1, 'omarchy-shell')
         with mock.patch.object(subprocess, 'check_output', return_value=state) as query:
             self.assertEqual(desktop.omarchy_idle_status()['stayAwake'], False)
@@ -260,50 +264,50 @@ class DesktopTests(IsolatedTest):
         with mock.patch.object(subprocess, 'check_output', side_effect=[missing, state]) as query:
             desktop.omarchy_idle_status()
             self.assertEqual(query.call_args.args[0], ['omarchy-shell', 'omarchy.idle', 'status'])
-        with mock.patch.object(subprocess, 'check_output', side_effect=[missing, missing]):
-            with self.assertRaises(RuntimeError):
-                desktop.omarchy_idle_status()
+        with mock.patch.object(subprocess, 'check_output', side_effect=[missing, missing]), \
+             self.assertRaises(RuntimeError):
+            desktop.omarchy_idle_status()
         for bad in ('{}', 'broken', '{"stayAwake": 1, "appInhibitors": []}'):
-            with mock.patch.object(subprocess, 'check_output', return_value=bad):
-                with self.assertRaises(RuntimeError):
-                    desktop.omarchy_idle_status()
+            with mock.patch.object(subprocess, 'check_output', return_value=bad), \
+                 self.assertRaises(RuntimeError):
+                desktop.omarchy_idle_status()
 
     def test_inhibitor_names_map_to_app_families(self):
-        chrome = app.Process(10, 1, 1, ('/opt/google/chrome/chrome',), '/opt/google/chrome/chrome', '')
-        firefox = app.Process(20, 1, 1, ('firefox',), '/usr/lib/firefox/firefox', '')
-        tool = app.Process(30, 1, 1, ('/usr/bin/slack',), '/usr/bin/slack', '')
+        chrome = vs_processes.Process(10, 1, 1, ('/opt/google/chrome/chrome',), '/opt/google/chrome/chrome', '')
+        firefox = vs_processes.Process(20, 1, 1, ('firefox',), '/usr/lib/firefox/firefox', '')
+        tool = vs_processes.Process(30, 1, 1, ('/usr/bin/slack',), '/usr/bin/slack', '')
         self.assertTrue(desktop.inhibitor_matches('/opt/google/chrome/google-chrome', [chrome]))
         self.assertTrue(desktop.inhibitor_matches('Firefox', [firefox]))
         self.assertTrue(desktop.inhibitor_matches('org.mozilla.firefox', [firefox]))
         self.assertFalse(desktop.inhibitor_matches('Firefox', [chrome]))
         # A shared bin directory is not evidence of the same app.
         self.assertFalse(desktop.inhibitor_matches('/usr/bin/mpv', [tool]))
-        self.assertEqual(desktop.inhibitor_apps(dict(appInhibitors=[{'app': ' x '}, {}, 'y', 3])), ['x', 'y'])
+        self.assertEqual(desktop.inhibitor_apps({'appInhibitors': [{'app': ' x '}, {}, 'y', 3]}), ['x', 'y'])
 
     def test_inhibitor_policy_is_read_once_per_decision(self):
-        policy = app.load_policy()
+        policy = vs_policy.load_policy()
         self.assertFalse(policy.respect_inhibitors)
         policy.omarchy = True
-        chrome = app.Process(10, 1, 1, ('chrome',), '/opt/google/chrome/chrome', ':1')
-        slack = app.Process(20, 1, 1, ('slack',), '/opt/slack/slack', ':1')
-        with mock.patch.object(app, 'omarchy_idle_status') as status:
-            self.assertIsNone(app.inhibitor_vetoes(policy))  # Overridden by default: no query.
+        chrome = vs_processes.Process(10, 1, 1, ('chrome',), '/opt/google/chrome/chrome', ':1')
+        slack = vs_processes.Process(20, 1, 1, ('slack',), '/opt/slack/slack', ':1')
+        with mock.patch.object(engine, 'omarchy_idle_status') as status:
+            self.assertIsNone(engine.inhibitor_vetoes(policy))  # Overridden by default: no query.
             status.assert_not_called()
             policy.respect_inhibitors = True
-            status.return_value = dict(stayAwake=False, appInhibitors=[
-                {'app': '/opt/google/chrome/google-chrome', 'reason': 'Video Wake Lock'}])
-            vetoes = app.inhibitor_vetoes(policy)
-            self.assertEqual(app.exemption(chrome, [chrome], policy, set(), vetoes=vetoes), 'keeping screen awake')
-            self.assertIsNone(app.exemption(slack, [slack], policy, set(), vetoes=vetoes))
-            status.return_value = dict(stayAwake=True, appInhibitors=[])
-            self.assertEqual(app.inhibitor_vetoes(policy), app.KEEP_ALL)
+            status.return_value = {'stayAwake': False, 'appInhibitors': [
+                {'app': '/opt/google/chrome/google-chrome', 'reason': 'Video Wake Lock'}]}
+            vetoes = engine.inhibitor_vetoes(policy)
+            self.assertEqual(engine.exemption(chrome, [chrome], policy, set(), vetoes=vetoes), 'keeping screen awake')
+            self.assertIsNone(engine.exemption(slack, [slack], policy, set(), vetoes=vetoes))
+            status.return_value = {'stayAwake': True, 'appInhibitors': []}
+            self.assertEqual(engine.inhibitor_vetoes(policy), engine.KEEP_ALL)
             status.side_effect = RuntimeError('Omarchy idle status unavailable')
-            self.assertEqual(app.inhibitor_vetoes(policy), app.KEEP_ALL)
+            self.assertEqual(engine.inhibitor_vetoes(policy), engine.KEEP_ALL)
             self.assertEqual(status.call_count, 3)
 
     def test_compositor_idle_has_no_recheck_timer(self):
         sent = []
-        idle = app.CompositorIdle(60, send=sent.append, clock=lambda: 0)
+        idle = vs_watch.CompositorIdle(60, send=sent.append, clock=lambda: 0)
         self.assertIsNone(idle.timeout())
         idle.inactive = True
         self.assertEqual(idle.timeout(), 0)
@@ -315,61 +319,85 @@ class DesktopTests(IsolatedTest):
         self.assertIsNone(idle.timeout())
 
     def test_gaming_and_watching_exemptions(self):
-        policy = app.load_policy()
-        slack = app.Process(10, 1, 1, ('slack',), '/opt/slack', ':1')
-        child = app.Process(11, 10, 2, ('helper',), '/opt/helper', '')
-        discord = app.Process(12, 1, 1, ('discord',), '/opt/discord/Discord', ':1')
-        chrome = app.Process(13, 1, 1, ('chrome',), '/opt/chrome', ':1')
-        gaming = app.View(gaming=True, visible=set())
-        self.assertIsNone(app.exemption(slack, [slack, child], policy, set(), gaming))
-        self.assertIsNone(app.exemption(chrome, [chrome], policy, set(), gaming))
-        self.assertIsNone(app.exemption(discord, [discord], policy, set(), gaming))
+        policy = vs_policy.load_policy()
+        slack = vs_processes.Process(10, 1, 1, ('slack',), '/opt/slack', ':1')
+        child = vs_processes.Process(11, 10, 2, ('helper',), '/opt/helper', '')
+        discord = vs_processes.Process(12, 1, 1, ('discord',), '/opt/discord/Discord', ':1')
+        chrome = vs_processes.Process(13, 1, 1, ('chrome',), '/opt/chrome', ':1')
+        gaming = engine.View(gaming=True, visible=set())
+        self.assertIsNone(engine.exemption(slack, [slack, child], policy, set(), gaming))
+        self.assertIsNone(engine.exemption(chrome, [chrome], policy, set(), gaming))
+        self.assertIsNone(engine.exemption(discord, [discord], policy, set(), gaming))
         policy.gaming_ignore = ['discord*']
-        self.assertEqual(app.exemption(discord, [discord], policy, set(), gaming), 'in gaming_ignore')
+        self.assertEqual(engine.exemption(discord, [discord], policy, set(), gaming), 'in gaming_ignore')
         gaming.visible = {11}
-        self.assertEqual(app.exemption(slack, [slack, child], policy, set(), gaming), 'on screen')
+        self.assertEqual(engine.exemption(slack, [slack, child], policy, set(), gaming), 'on screen')
         # Watching: gaming_ignore does not apply; a visible window protects.
-        self.assertIsNone(app.exemption(discord, [discord], policy, set(), app.View(visible=set())))
-        self.assertEqual(app.exemption(slack, [slack, child], policy, set(), app.View(visible={10})),
+        self.assertIsNone(engine.exemption(discord, [discord], policy, set(), engine.View(visible=set())))
+        self.assertEqual(engine.exemption(slack, [slack, child], policy, set(), engine.View(visible={10})),
                          'on screen')
-        self.assertIsNone(app.exemption(slack, [slack, child], policy, set(), app.View()))
+        self.assertIsNone(engine.exemption(slack, [slack, child], policy, set(), engine.View()))
 
     def test_watching_protects_the_app_on_screen(self):
         display = f':visible-{os.getpid()}'
         shown = fixtures.IdleTests.browser(self, display, name='slack')
         hidden = fixtures.IdleTests.browser(self, display, name='slack')
-        policy = app.load_policy()
+        policy = vs_policy.load_policy()
         policy.protect_visible = True
-        with mock.patch.object(app, 'own_display', return_value=True), \
-             mock.patch.object(app, 'visible_clients', return_value={shown[0]}):
-            app.app_signal('SIGSTOP', display, set(), policy)
+        with mock.patch.object(engine, 'own_display', return_value=True), \
+             mock.patch.object(engine, 'visible_clients', return_value={shown[0]}):
+            engine.app_signal('SIGSTOP', display, set(), policy)
         fixtures.IdleTests.assert_state(self, shown, False)
         fixtures.IdleTests.assert_state(self, hidden, True)
         policy.protect_visible = False
-        app.app_signal('SIGSTOP', display, set(), policy)
+        engine.app_signal('SIGSTOP', display, set(), policy)
         fixtures.IdleTests.assert_state(self, shown + hidden, True)
-        app.app_signal('SIGCONT', display)
+        engine.app_signal('SIGCONT', display)
         fixtures.IdleTests.assert_state(self, shown + hidden, False)
 
     def test_input_during_a_pause_abandons_it(self):
         display = f':abandon-{os.getpid()}'
         pids = fixtures.IdleTests.browser(self, display, name='slack')
-        policy = app.load_policy()
+        policy = vs_policy.load_policy()
         policy.protect_media = []
         policy.protect_visible = False
-        app.app_signal('SIGSTOP', display, set(), policy, interrupted=lambda: True)
+        engine.app_signal('SIGSTOP', display, set(), policy, interrupted=lambda: True)
         fixtures.IdleTests.assert_state(self, pids, False)
         answers = iter([False, True])  # Back after discovery, before signalling.
-        app.app_signal('SIGSTOP', display, set(), policy, interrupted=lambda: next(answers))
+        engine.app_signal('SIGSTOP', display, set(), policy, interrupted=lambda: next(answers))
         fixtures.IdleTests.assert_state(self, pids, False)
+
+    def test_late_exemption_releases_the_entire_family(self):
+        display = f':late-protected-{os.getpid()}'
+        root, child = fixtures.IdleTests.browser(self, display, name='slack', child_name='node')
+        policy = vs_policy.load_policy()
+        full = vs_processes.process_snapshot()
+        initial = {root: full[root]}
+        registered = []
+        for reason in ('ignore', 'playing', 'visible', 'worker', 'display'):
+            policy.ignore = ['node'] if reason == 'ignore' else []
+            policy.worker_exceptions = reason == 'worker'
+            policy.protect_visible = reason == 'visible'
+            policy.protect_media = ['*'] if reason == 'playing' else []
+            if reason == 'display':
+                full[child].display = ':elsewhere'
+            with mock.patch.object(engine, 'process_snapshot', side_effect=[initial, full, full]), \
+                 mock.patch.object(engine, 'own_display', return_value=True), \
+                 mock.patch.object(engine, 'visible_clients', side_effect=[set(), {child}]), \
+                 mock.patch.object(signal, 'pidfd_send_signal', wraps=signal.pidfd_send_signal) as send:
+                engine.app_signal('SIGSTOP', display, {child}, policy, registered.append)
+                self.assertEqual([c.args[1] for c in send.call_args_list],
+                                 [signal.SIGSTOP, signal.SIGCONT], reason)
+                fixtures.IdleTests.assert_state(self, [root, child], False)
+        self.assertEqual([p.pid for p in registered], [child])
 
     def test_late_children_are_stopped_too(self):
         display = f':late-{os.getpid()}'
         pids = fixtures.IdleTests.browser(self, display, name='slack')
-        policy = app.load_policy()
+        policy = vs_policy.load_policy()
         policy.protect_media = []
         policy.protect_visible = False
-        snapshot = app.process_snapshot
+        snapshot = vs_processes.process_snapshot
         calls = []
 
         def hide_child():
@@ -380,40 +408,40 @@ class DesktopTests(IsolatedTest):
                 found.pop(pids[1], None)
             return found
 
-        with mock.patch.object(app, 'process_snapshot', side_effect=hide_child):
-            app.app_signal('SIGSTOP', display, set(), policy)
+        with mock.patch.object(engine, 'process_snapshot', side_effect=hide_child):
+            engine.app_signal('SIGSTOP', display, set(), policy)
         fixtures.IdleTests.assert_state(self, pids, True)
-        app.app_signal('SIGCONT', display)
+        engine.app_signal('SIGCONT', display)
         fixtures.IdleTests.assert_state(self, pids, False)
 
     def test_chromium_helpers_are_never_roots(self):
-        policy = app.load_policy()
-        renderer = app.Process(20, 1, 1, ('/opt/google/chrome/chrome', '--type=renderer'),
+        policy = vs_policy.load_policy()
+        renderer = vs_processes.Process(20, 1, 1, ('/opt/google/chrome/chrome', '--type=renderer'),
                                '/opt/google/chrome/chrome', ':1')
-        main = app.Process(21, 1, 1, ('/opt/google/chrome/chrome',), '/opt/google/chrome/chrome', ':1')
-        with mock.patch.object(app, 'app_scope', return_value=None):
-            roots = [root.pid for root, _, _ in app.app_families({20: renderer, 21: main}, policy)]
+        main = vs_processes.Process(21, 1, 1, ('/opt/google/chrome/chrome',), '/opt/google/chrome/chrome', ':1')
+        with mock.patch.object(vs_processes, 'app_scope', return_value=None):
+            roots = [root.pid for root, _, _ in vs_processes.app_families({20: renderer, 21: main}, policy)]
         self.assertEqual(roots, [21])
 
     def test_gaming_skips_unchanged_screen_and_media(self):
-        policy = app.load_policy()
-        view = app.View(gaming=True)
-        with mock.patch.object(app, 'app_signal') as send, \
-             mock.patch.object(app, 'visible_clients', side_effect=[set(), set(), {123}]):
-            app.gaming_apply(policy, set(), ':1', view, force=True)
-            app.gaming_apply(policy, set(), ':1', view)
-            app.gaming_apply(policy, set(), ':1', view)
+        policy = vs_policy.load_policy()
+        view = engine.View(gaming=True)
+        with mock.patch.object(vs_watch, 'app_signal') as send, \
+             mock.patch.object(vs_watch, 'visible_clients', side_effect=[set(), set(), {123}]):
+            vs_watch.gaming_apply(policy, set(), ':1', view, force=True)
+            vs_watch.gaming_apply(policy, set(), ':1', view)
+            vs_watch.gaming_apply(policy, set(), ':1', view)
         self.assertEqual(send.call_count, 2)
         self.assertEqual(send.call_args.kwargs['view'].visible, {123})
 
     def test_unknown_visibility_releases_protected_display(self):
         display = f':unknown-{os.getpid()}'
         family = fixtures.IdleTests.browser(self, display)
-        policy = app.load_policy()
-        app.app_signal('SIGSTOP', display, set(), policy)
+        policy = vs_policy.load_policy()
+        engine.app_signal('SIGSTOP', display, set(), policy)
         fixtures.IdleTests.assert_state(self, family, True)
         policy.protect_visible = True
-        app.app_signal('SIGSTOP', display, set(), policy)
+        engine.app_signal('SIGSTOP', display, set(), policy)
         fixtures.IdleTests.assert_state(self, family, False)
 
     def test_incomplete_visibility_is_unknown(self):
@@ -454,18 +482,18 @@ class DesktopTests(IsolatedTest):
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory) / 'policy.toml'
             config.write_text('gaming = ["slack"]\n')
-            policy = app.load_policy(config)
+            policy = vs_policy.load_policy(config)
             self.assertEqual(policy.gaming_ignore, [])
             self.assertEqual((policy.gaming_seconds, policy.protect_visible, policy.debug), (30, False, False))
             config.write_text('gaming_ignore = []\ngaming_seconds = 0\nprotect_visible = false\ndebug = true\n')
-            policy = app.load_policy(config)
+            policy = vs_policy.load_policy(config)
             self.assertEqual((policy.gaming_ignore, policy.gaming_seconds, policy.protect_visible, policy.debug),
                              ([], 0, False, True))
             for text in ('gaming_seconds = -1', 'gaming_seconds = 1.5', 'protect_visible = 1',
                          'gaming_ignore = "discord"'):
                 config.write_text(text)
                 with self.assertRaises(ValueError):
-                    app.load_policy(config)
+                    vs_policy.load_policy(config)
 
     def test_minutes_and_cli_override(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -473,7 +501,7 @@ class DesktopTests(IsolatedTest):
             for value in ('0', 'true', '71583', '-1', '1.5'):
                 config.write_text('idle_minutes=' + value)
                 with self.assertRaises(ValueError):
-                    app.load_policy(config)
+                    vs_policy.load_policy(config)
             config.write_text('idle_minutes=23')
             for extra, minutes in (([], 23), (['--minutes', '5'], 5)):
                 argv = ['background-suspend', 'run', '--config', str(config), *extra]
@@ -483,15 +511,15 @@ class DesktopTests(IsolatedTest):
                     self.assertEqual(watch.call_args.args[0], minutes * 60)
 
     def test_idle_helper_failure_propagates(self):
-        policy = app.load_policy()
+        policy = vs_policy.load_policy()
         policy.protect_media = []
         popen = subprocess.Popen
         with tempfile.TemporaryDirectory() as directory, \
-             mock.patch.object(app, 'XSOCKETS', Path(directory)), \
+             mock.patch.object(vs_watch, 'XSOCKETS', Path(directory)), \
              mock.patch.dict(os.environ, {'WAYLAND_DISPLAY': ''}), \
-             mock.patch.object(app, 'displays', return_value={':vs-fake': (1, 2)}), \
-             mock.patch.object(app, 'app_signal'), \
-             mock.patch.object(app.subprocess, 'Popen', side_effect=lambda *a, **kw: popen(
-                 [sys.executable, '-c', 'print("device id=1")'], stdout=subprocess.PIPE)):
-            with self.assertRaisesRegex(RuntimeError, 'idle monitoring lost'):
-                app.watch(300, policy)
+             mock.patch.object(vs_watch, 'displays', return_value={':vs-fake': (1, 2)}), \
+             mock.patch.object(vs_watch, 'app_signal'), \
+             mock.patch.object(vs_watch.subprocess, 'Popen', side_effect=lambda *a, **kw: popen(
+                 [sys.executable, '-c', 'print("device id=1")'], stdout=subprocess.PIPE)), \
+             self.assertRaisesRegex(RuntimeError, 'idle monitoring lost'):
+            vs_watch.watch(300, policy)

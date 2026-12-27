@@ -1,11 +1,11 @@
 """Opt-in real browser preview. Requires dbus-run-session and Mutter or Xvfb."""
 import argparse
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import time
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -69,8 +69,8 @@ def main():
             check(launcher, 'x11' if args.x11 else 'wayland', args.windowless)
         return
     with tempfile.TemporaryDirectory() as directory:
-        env = dict(PATH='/usr/bin:/bin', HOME=directory, XDG_RUNTIME_DIR=directory,
-                   LANG='C.UTF-8', LIBGL_ALWAYS_SOFTWARE='1', GSETTINGS_BACKEND='memory')
+        env = {'PATH': '/usr/bin:/bin', 'HOME': directory, 'XDG_RUNTIME_DIR': directory,
+               'LANG': 'C.UTF-8', 'LIBGL_ALWAYS_SOFTWARE': '1', 'GSETTINGS_BACKEND': 'memory'}
         server = (['xvfb-run', '-a'] if args.x11 else
                   ['mutter', '--headless', '--wayland', '--no-x11', '--wayland-display=vs-test',
                    '--virtual-monitor', '1280x800', '--', 'env', 'WAYLAND_DISPLAY=vs-test'])

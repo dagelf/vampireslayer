@@ -1,7 +1,6 @@
 """Private Wayland wire and Mutter D-Bus fixtures; never connects to the desktop."""
 import json
 import os
-from pathlib import Path
 import queue
 import select
 import socket
@@ -12,10 +11,16 @@ import tempfile
 import threading
 import time
 import unittest
-from isolated import IsolatedTest
+from pathlib import Path
 
 import test_background_suspend as fixtures
-from test_background_suspend import Lines, app
+from isolated import IsolatedTest
+from test_background_suspend import Lines
+
+import vs_engine as engine
+import vs_policy
+import vs_processes
+import vs_watch
 
 HELPER = Path(__file__).resolve().parent.parent / 'wayland_idle.py'
 
@@ -83,10 +88,10 @@ class Compositor:
                         self.event(callback, 0, uint(0))
                         self.event(1, 1, uint(callback))  # display.delete_id
                     elif kind == 'registry' and opcode == 0:
-                        name, length = struct.unpack('=II', payload[:8])
+                        _name, length = struct.unpack('=II', payload[:8])
                         interface = payload[8:8 + length - 1].decode()
                         offset = 8 + ((length + 3) // 4) * 4
-                        version, new_id = struct.unpack('=II', payload[offset:])
+                        _version, new_id = struct.unpack('=II', payload[offset:])
                         objects[new_id] = interface
                         if interface == 'wl_seat':
                             self.event(new_id, 0, uint(3))  # capabilities
@@ -98,7 +103,7 @@ class Compositor:
                         raise AssertionError(f'Unexpected request: {kind}/{opcode}')
         except (BrokenPipeError, ConnectionResetError):
             pass
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - forward peer thread errors to the test
             self.errors.append(error)
         finally:
             if self.connection is not None:
@@ -162,7 +167,7 @@ class WaylandProtocolTests(IsolatedTest):
             child = subprocess.Popen([sys.executable, str(HELPER), str(path), '1000', 'inhibitors'],
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             self.addCleanup(self.stop, child)
-            notification, opcode, timeout, _ = server.requests.get(timeout=5)
+            _notification, opcode, timeout, _ = server.requests.get(timeout=5)
             self.assertEqual((opcode, timeout), (1, 1000))
             self.stop(child)
             self.assertEqual(server.errors, [])
@@ -204,7 +209,7 @@ class WaylandStateTests(IsolatedTest):
         self.addCleanup(server.close)
         status = path / 'status.json'
         calls = path / 'calls'
-        status.write_text(json.dumps(dict(enabled=False, stayAwake=True, appInhibitors=[])))
+        status.write_text(json.dumps({'enabled': False, 'stayAwake': True, 'appInhibitors': []}))
         ipc = path / 'omarchy-shell'
         # Answers only to the target Omarchy 4.x registers, and counts queries.
         ipc.write_text('#!/bin/sh\n[ "$*" = "idle status" ] || exit 1\n'
@@ -241,14 +246,14 @@ class WaylandStateTests(IsolatedTest):
         wait_for('Stay Awake is on')
         self.assert_state(children, False)
         # One app holds a keep-awake request: only its family keeps running.
-        status.write_text(json.dumps(dict(enabled=False, stayAwake=False,
-                                          appInhibitors=[{'app': 'vs-idle-fixture', 'reason': 'video'}])))
+        status.write_text(json.dumps({'enabled': False, 'stayAwake': False,
+                                          'appInhibitors': [{'app': 'vs-idle-fixture', 'reason': 'video'}]}))
         server.send(notification, 1)
         server.send(notification, 0)
         self.assert_state([other], True)
         self.assert_state([keeper], False)
         # No requests left: the next idle period freezes both.
-        status.write_text(json.dumps(dict(enabled=True, stayAwake=False, appInhibitors=[])))
+        status.write_text(json.dumps({'enabled': True, 'stayAwake': False, 'appInhibitors': []}))
         server.send(notification, 1)
         self.assert_state([other], False)
         server.send(notification, 0)
@@ -298,12 +303,12 @@ class WaylandStateTests(IsolatedTest):
                                        executable=sys.executable, env=env, stdout=subprocess.PIPE)
             try:
                 self.assertEqual(Lines(process.stdout).read(), process.pid)
-                proc = app.process_snapshot()[process.pid]
+                proc = vs_processes.process_snapshot()[process.pid]
                 self.assertEqual(proc.display, '')
-                self.assertEqual(proc.scope, app.wayland_scope(env))
-                app.app_signal('SIGSTOP', proc.scope, set())
+                self.assertEqual(proc.scope, vs_processes.wayland_scope(env))
+                engine.app_signal('SIGSTOP', proc.scope, set())
                 self.assert_state([process.pid], True)
-                app.app_signal('SIGCONT', proc.scope)
+                engine.app_signal('SIGCONT', proc.scope)
                 self.assert_state([process.pid], False)
             finally:
                 process.kill()
@@ -312,7 +317,7 @@ class WaylandStateTests(IsolatedTest):
 
     def test_only_compositor_can_expire_wayland_idle(self):
         sent = []
-        idle = app.CompositorIdle(1, send=sent.append, clock=lambda: 100)
+        idle = vs_watch.CompositorIdle(1, send=sent.append, clock=lambda: 100)
         idle.last_input = 0
         idle.expire()
         self.assertEqual(sent, [])
@@ -330,21 +335,21 @@ class WaylandStateTests(IsolatedTest):
         from unittest import mock
         env = {'WAYLAND_DISPLAY': 'wayland-1', 'XDG_RUNTIME_DIR': '/run/user/123', 'DISPLAY': ':0'}
         with mock.patch.dict(os.environ, env, clear=True):
-            key = app.wayland_scope(env)
-            native = app.Process(10, 1, 1, ('chrome',), '/apps/chrome', '', key)
-            xwayland = app.Process(20, 1, 1, ('firefox',), '/apps/firefox', ':0')
-            vnc = app.Process(30, 1, 1, ('firefox',), '/apps/firefox', ':9')
+            key = vs_processes.wayland_scope(env)
+            native = vs_processes.Process(10, 1, 1, ('chrome',), '/apps/chrome', '', key)
+            xwayland = vs_processes.Process(20, 1, 1, ('firefox',), '/apps/firefox', ':0')
+            vnc = vs_processes.Process(30, 1, 1, ('firefox',), '/apps/firefox', ':9')
             self.assertEqual(native.scope, xwayland.scope)
             self.assertNotEqual(native.scope, vnc.scope)
-            families = app.app_families({10: native, 20: xwayland, 30: vnc}, app.load_policy(), key)
+            families = vs_processes.app_families({10: native, 20: xwayland, 30: vnc}, vs_policy.load_policy(), key)
             self.assertEqual({root.pid for root, _, _ in families}, {10, 20})
 
     def test_partial_events_and_lost_connection_resume(self):
         from unittest import mock
         sent = []
-        with mock.patch.object(app.subprocess, 'Popen') as popen:
+        with mock.patch.object(vs_watch.subprocess, 'Popen') as popen:
             popen.return_value.stdout.closed = False
-            session = app.WaylandSession('wayland:/tmp/test', (1, 1), 1, set(),
+            session = vs_watch.WaylandSession('wayland:/tmp/test', (1, 1), 1, set(),
                                          lambda name, *_: sent.append(name))
             session.feed(b'act')
             self.assertFalse(session.ready)
@@ -371,7 +376,6 @@ def fake_mutter():
 
     class Monitor(dbus.service.Object):
         counter, idletime = 0, 0
-        watches = {}
 
         @dbus.service.method(interface, in_signature='t', out_signature='u')
         def AddIdleWatch(self, interval):
@@ -398,6 +402,7 @@ def fake_mutter():
             pass
 
     monitor = Monitor(bus, '/org/gnome/Mutter/IdleMonitor/Core')
+    monitor.watches = {}
     bus.request_name(interface)
     server = Compositor(sys.argv[2], version=None)
     loop = GLib.MainLoop()
@@ -479,7 +484,7 @@ class IsolatedMutterTests(IsolatedTest):
         result = subprocess.run(['dbus-run-session', '--', sys.executable, '-m', 'unittest',
                                  '-v', 'test_wayland_idle.MutterTests'],
                                 env={**os.environ, 'BACKGROUND_SUSPEND_WAYLAND_TEST_BUS': '1'},
-                                cwd=Path(__file__).parent, capture_output=True, text=True, timeout=25)
+                                cwd=Path(__file__).parent, capture_output=True, text=True, check=False, timeout=25)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 

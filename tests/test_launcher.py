@@ -1,10 +1,11 @@
 """A broken user manager must not prevent launching or cause duplicate launches."""
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
+
 from isolated import IsolatedTest
 
 LAUNCHER = Path(__file__).resolve().parent.parent / 'vampireslayer-launch'
@@ -32,7 +33,7 @@ class LauncherTests(IsolatedTest):
                                     env={**os.environ, 'PATH': str(root)+os.pathsep+os.environ['PATH'],
                                          'XDG_RUNTIME_DIR': str(root),
                                          'REFUSE_SCOPE': '1' if refuse_scope else '0'},
-                                    capture_output=True, text=True, timeout=10)
+                                    capture_output=True, text=True, check=False, timeout=10)
             self.assertEqual(result.returncode, app_status, result.stderr)
             self.assertEqual(count.read_text(), 'x')
             self.assertEqual(bool('launching directly' in result.stderr), refuse_scope)

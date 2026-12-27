@@ -1,6 +1,10 @@
 """Run on Omarchy: python3 tests/qml_smoke.py. Isolated fake backend; no app suspension."""
+import os
+import shutil
+import subprocess
+import tempfile
 from pathlib import Path
-import os, shutil, subprocess, tempfile
+
 source=Path(__file__).resolve().parent.parent
 omarchy=Path(os.environ.get('OMARCHY_PATH', '/usr/share/omarchy'))
 quickshell=os.environ.get('QUICKSHELL', 'quickshell')
@@ -71,7 +75,7 @@ ShellRoot {
 }
 ''')
  env={**os.environ,'QT_QPA_PLATFORM':'offscreen','XDG_RUNTIME_DIR':str(root/'runtime')}
- result=subprocess.run(['dbus-run-session','--',quickshell,'--path',str(root/'shell.qml')],env=env,capture_output=True,text=True,timeout=20)
+ result=subprocess.run(['dbus-run-session','--',quickshell,'--path',str(root/'shell.qml')],env=env,check=False,capture_output=True,text=True,timeout=20)
  print(result.stdout); print(result.stderr)
  if (root/'actions').exists():
   actions=(root/'actions').read_text().splitlines(); print('Actions:',actions)

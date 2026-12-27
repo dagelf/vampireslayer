@@ -1,12 +1,12 @@
 #!/usr/bin/python3
 """Run the Omarchy plugin under a transient systemd user service."""
 import argparse
-import os
 import json
 import math
-from pathlib import Path
+import os
 import subprocess
 import tempfile
+from pathlib import Path
 
 from suspension import runtime_dir
 from vs_policy import CONFIG, PolicyWatch, effective_path, load_policy, user_config
@@ -27,11 +27,11 @@ def settings(policy=None):
         except (OSError, ValueError):
             policy = load_policy(CONFIG)
     style = policy.icon_style
-    return dict(iconStyle=style if style in ICON_STYLES else 'banner',
-                idleMinutes=policy.idle_minutes, gamingSeconds=policy.gaming_seconds,
-                ignore=policy.ignore, protectMedia=policy.protect_media,
-                gamingIgnore=policy.gaming_ignore, protectVisible=policy.protect_visible,
-                respectInhibitors=policy.respect_inhibitors)
+    return {'iconStyle': style if style in ICON_STYLES else 'banner',
+            'idleMinutes': policy.idle_minutes, 'gamingSeconds': policy.gaming_seconds,
+            'ignore': policy.ignore, 'protectMedia': policy.protect_media,
+            'gamingIgnore': policy.gaming_ignore, 'protectVisible': policy.protect_visible,
+            'respectInhibitors': policy.respect_inhibitors}
 
 
 def icon_style():
@@ -105,7 +105,7 @@ def activity():
             return {key: state[key] for key in ('activity', 'pausedApps', 'pausedProcesses')}
     except (OSError, ValueError):
         pass
-    return dict(activity='active', pausedApps=[], pausedProcesses=0)
+    return {'activity': 'active', 'pausedApps': [], 'pausedProcesses': 0}
 
 
 def observe():
@@ -225,16 +225,16 @@ def main():
     mode = {'start': 'watching', 'stop': 'suspended'}.get(args.action, args.action)
     if mode != 'suspended':
         legacy = subprocess.run(['systemctl', '--user', 'is-active', '--quiet',
-                                 'firefox-idle.service', 'background-suspend.service'])
+                                 'firefox-idle.service', 'background-suspend.service'], check=False)
         if legacy.returncode == 0:
             raise RuntimeError('A standalone idle watcher is active; stop it before enabling Vampire Slayer')
     remember(mode)
     # Complete resume cleanup before entering either active mode.
-    stopped = subprocess.run(['systemctl', '--user', 'stop', UNIT], capture_output=True, text=True)
+    stopped = subprocess.run(['systemctl', '--user', 'stop', UNIT], capture_output=True, text=True, check=False)
     if stopped.returncode:
         # A missing unit is normal on first enable, but other stop errors matter.
         state = subprocess.run(['systemctl', '--user', 'show', UNIT, '--property=LoadState', '--value'],
-                               capture_output=True, text=True)
+                               capture_output=True, text=True, check=False)
         if state.returncode or state.stdout.strip() != 'not-found':
             raise RuntimeError(stopped.stderr.strip() or 'Could not stop the existing service')
     if mode != 'suspended':

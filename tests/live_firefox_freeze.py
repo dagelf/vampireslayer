@@ -1,26 +1,27 @@
-#!/usr/bin/python3
 """Explicit live test: disposable Firefox profile + Xvfb; never personal browsers.
 
 Requires Firefox, Xvfb, python-xlib and the user's systemd manager.
 Run: /usr/bin/python3 tests/live_firefox_freeze.py
 """
-import os
 import argparse
 import importlib.machinery
 import importlib.util
-from pathlib import Path
+import os
 import select
 import subprocess
 import sys
 import tempfile
 import time
+from pathlib import Path
+from unittest import mock
 
-from Xlib import X, display, protocol, error
+from Xlib import X, display, error, protocol
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from test_background_suspend import app
 import app_freezer
+import vs_engine as engine
+import vs_policy
 
 
 def wait_for(check, seconds=15):
@@ -102,8 +103,7 @@ def main():
             pid = int(window.get_full_property(pid_atom, X.AnyPropertyType).value[0])
             group = next(line[3:] for line in Path(f'/proc/{pid}/cgroup').read_text().splitlines()
                          if line.startswith('0::'))
-            unit = Path(group).name
-            assert unit.startswith('app-vampireslayer-') and unit.endswith('.scope'), group
+            assert Path(group).name == unit and unit.startswith('app-vampireslayer-'), group
             events = Path('/sys/fs/cgroup' + group) / 'cgroup.events'
             root.change_attributes(event_mask=X.SubstructureNotifyMask)
             protocols = connection.intern_atom('WM_PROTOCOLS')
@@ -126,12 +126,14 @@ def main():
                 return False
 
             print(f'Isolated Firefox PID {pid}, display {name}, scope {unit}', flush=True)
-            policy = app.Policy(['firefox'], [], ['*'], [], detect_electron=False)
+            policy = vs_policy.Policy(['firefox'], [], ['*'], [], detect_electron=False)
             def apply(action, playing=None):
                 if legacy:
                     legacy.firefox_signal(action, name, playing)
                 else:
-                    app.app_signal(action, name, playing, policy)
+                    with mock.patch.dict(os.environ, XDG_RUNTIME_DIR=str(directory)):
+                        os.environ.pop('HYPRLAND_INSTANCE_SIGNATURE', None)
+                        engine.app_signal(action, name, playing, policy)
             for cycle in range(11):
                 apply('SIGSTOP', {pid})
                 assert 'frozen 0' in events.read_text(), 'Playing media was frozen'
@@ -152,7 +154,7 @@ def main():
                 assert title(window) == before, 'Page kept running while frozen'
                 apply('SIGCONT')
                 wait_for(lambda: 'frozen 0' in events.read_text())
-                wait_for(lambda: title(window) != before)
+                wait_for(lambda before=before: title(window) != before)
                 assert responsive(), 'Firefox stopped answering window pings after thaw'
                 print(f'Cycle {cycle+1}: frozen heartbeat, resumed JavaScript and window ping PASS', flush=True)
         finally:

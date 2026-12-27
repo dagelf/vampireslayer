@@ -1,12 +1,12 @@
 """Shared policy validation and Linux save notifications for Vampire Slayer."""
 import ctypes
-from dataclasses import dataclass, field, fields
 import os
-from pathlib import Path
 import struct
 import sys
 import time
 import tomllib
+from dataclasses import dataclass, field, fields
+from pathlib import Path
 
 CONFIG = Path(__file__).with_name('background-suspend.toml')
 

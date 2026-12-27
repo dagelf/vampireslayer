@@ -5,9 +5,9 @@ This diagnostic never prints environment values or process arguments.
 """
 import argparse
 import os
-from pathlib import Path
 import subprocess
 import sys
+from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from desktop import connections, socket_snapshot

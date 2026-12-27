@@ -1,14 +1,15 @@
 """Real inotify events, synthetic displays and no live desktop signals."""
 import os
-from pathlib import Path
 import select
 import sys
 import tempfile
-import unittest
-from isolated import IsolatedTest
+from pathlib import Path
 from unittest import mock
 
+from isolated import IsolatedTest
 from test_background_suspend import app
+
+import vs_watch
 from vs_policy import PolicyWatch
 
 
@@ -75,16 +76,16 @@ class ReloadTests(IsolatedTest):
                     self.path.write_text('idle_minutes=2\nprotect_media=[]')
 
         def session(*args):
-            return app.WaylandSession(*args)
+            return vs_watch.WaylandSession(*args)
 
         with mock.patch.dict(os.environ, {'WAYLAND_DISPLAY': ''}), \
-             mock.patch.object(app, 'XSOCKETS', self.base / 'sockets'), \
-             mock.patch.object(app, 'displays', return_value={display: (1, 2)}), \
-             mock.patch.object(app, 'Session', side_effect=session), \
-             mock.patch.object(app.subprocess, 'Popen', return_value=child), \
-             mock.patch.object(app, 'app_signal', side_effect=send):
-            app.XSOCKETS.mkdir()
-            updated = app.watch(60, self.policy, config=self.config)
+             mock.patch.object(vs_watch, 'XSOCKETS', self.base / 'sockets'), \
+             mock.patch.object(vs_watch, 'displays', return_value={display: (1, 2)}), \
+             mock.patch.object(vs_watch, 'Session', side_effect=session), \
+             mock.patch.object(vs_watch.subprocess, 'Popen', return_value=child), \
+             mock.patch.object(vs_watch, 'app_signal', side_effect=send):
+            vs_watch.XSOCKETS.mkdir()
+            updated = vs_watch.watch(60, self.policy, config=self.config)
         self.assertEqual(updated.idle_minutes, 2)
         self.assertEqual(calls, [('SIGCONT', True), ('SIGSTOP', True),
                                  ('SIGSTOP', False), ('SIGCONT', False)])
@@ -93,18 +94,18 @@ class ReloadTests(IsolatedTest):
     def test_gaming_recomputes_even_without_a_window_event(self):
         calls = []
 
-        def apply(policy, playing, display, view, force):
+        def apply(policy, playing, display, view, force, **kwargs):
             calls.append((view.delay, force))
             if len(calls) == 1:
                 self.path.write_text('gaming_seconds=4\nprotect_media=[]')
             else:
                 self.path.write_text('gaming_seconds=4\nprotect_media=["*"]')
 
-        with mock.patch.object(app, 'gaming_display', return_value=':reload'), \
-             mock.patch.object(app, 'hyprland_events', return_value=None), \
-             mock.patch.object(app, 'gaming_apply', side_effect=apply), \
-             mock.patch.object(app, 'app_signal') as send:
-            updated = app.gaming_watch(self.policy, config=self.config)
+        with mock.patch.object(vs_watch, 'gaming_display', return_value=':reload'), \
+             mock.patch.object(vs_watch, 'hyprland_events', return_value=None), \
+             mock.patch.object(vs_watch, 'gaming_apply', side_effect=apply), \
+             mock.patch.object(vs_watch, 'app_signal') as send:
+            updated = vs_watch.gaming_watch(self.policy, config=self.config)
         self.assertEqual(calls, [(30, True), (4, True)])
         self.assertTrue(updated.needs_media)
         send.assert_called_once_with('SIGCONT', ':reload')
@@ -116,21 +117,21 @@ class ReloadTests(IsolatedTest):
         self.addCleanup(os.close, write)
         media = mock.Mock(stdout=self.enterContext(os.fdopen(read, 'rb', buffering=0)))
         with mock.patch.dict(os.environ, {'WAYLAND_DISPLAY': ''}), \
-             mock.patch.object(app, 'XSOCKETS', sockets), \
-             mock.patch.object(app, 'app_signal'), \
-             mock.patch.object(app.subprocess, 'Popen', return_value=media) as start:
+             mock.patch.object(vs_watch, 'XSOCKETS', sockets), \
+             mock.patch.object(vs_watch, 'app_signal'), \
+             mock.patch.object(vs_watch.subprocess, 'Popen', return_value=media) as start:
             self.path.write_text('protect_media=["*"]')
-            enabled = app.watch(60, self.policy, config=self.config)
+            enabled = vs_watch.watch(60, self.policy, config=self.config)
             start.assert_not_called()
             self.assertTrue(enabled.needs_media)
             self.path.write_text('protect_media=[]')
-            disabled = app.watch(60, enabled, config=self.config)
+            disabled = vs_watch.watch(60, enabled, config=self.config)
             start.assert_called_once()
             self.assertEqual(start.call_args.args[0][-1], 'media-watch')
             media.terminate.assert_called_once()
             self.assertFalse(disabled.needs_media)
             self.path.write_text('idle_minutes=2')
-            app.watch(60, disabled, config=self.config)
+            vs_watch.watch(60, disabled, config=self.config)
             start.assert_called_once()
 
     def test_cli_overrides_survive_reload(self):
@@ -217,8 +218,8 @@ class ReloadTests(IsolatedTest):
         user.write_text('idle_minutes=7')
         sockets = self.base / 'sockets'
         sockets.mkdir()
-        with PolicyWatch(user, self.path) as config, mock.patch.object(app, 'XSOCKETS', sockets), \
-             mock.patch.object(app, 'app_signal'):
+        with PolicyWatch(user, self.path) as config, mock.patch.object(vs_watch, 'XSOCKETS', sockets), \
+             mock.patch.object(vs_watch, 'app_signal'):
             policy = config.initial()
             user.unlink()
-            self.assertEqual(app.watch(420, policy, config=config).idle_minutes, 1)
+            self.assertEqual(vs_watch.watch(420, policy, config=config).idle_minutes, 1)

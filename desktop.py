@@ -1,10 +1,10 @@
 """Display attribution and desktop policy checks, with no signals to clients."""
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 
 def connected_clients(rows):

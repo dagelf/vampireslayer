@@ -1,13 +1,13 @@
 """Track pending stops across watcher exits, independently of app policy."""
-from collections import Counter
-from contextlib import contextmanager
 import fcntl
 import json
 import os
-from pathlib import Path
 import signal
 import subprocess
 import tempfile
+from collections import Counter
+from contextlib import contextmanager
+from pathlib import Path
 
 from app_freezer import CGROUP, SCOPE
 
@@ -69,7 +69,7 @@ class Journal:
 
     def save(self):
         with tempfile.NamedTemporaryFile(mode='w', dir=self.path.parent, delete=False) as file:
-            json.dump(dict(boot=self.boot, records=self.records), file)
+            json.dump({'boot': self.boot, 'records': self.records}, file)
         os.replace(file.name, self.path)
         self.dirty = False
 
@@ -82,7 +82,11 @@ class Journal:
         if key not in self.records:
             # Publish before signalling so even SIGKILL cannot lose the target.
             self.records[key] = dict(display=display, **record)
-            self.save()
+            try:
+                self.save()
+            except BaseException:
+                del self.records[key]  # No freeze was attempted.
+                raise
 
     def prepare(self, proc, display, app=''):
         """Record a pending stop without writing; commit() before signalling.
@@ -100,7 +104,7 @@ class Journal:
             return None
         self.keep.add(key)
         if key not in self.records:
-            self.records[key] = dict(display=display, pid=proc.pid, started=started, app=app)
+            self.records[key] = {'display': display, 'pid': proc.pid, 'started': started, 'app': app}
             self.dirty = True
         return key
 
@@ -108,27 +112,17 @@ class Journal:
         if self.records.pop(key, None) is not None:
             self.dirty = True
 
-    def stop(self, proc, fd, display, app=''):
-        key = self.prepare(proc, display, app)
-        if key is None:
-            return
-        self.commit()
-        try:
-            signal.pidfd_send_signal(fd, signal.SIGSTOP)
-        except OSError:
-            self.discard(key)
-            self.commit()
-            raise
-
-    def claim_scope(self, path, display, app='', processes=1):
+    def claim_scope(self, path, display, app='', processes=1, expected_inode=None):
         inode = path.stat().st_ino
+        if expected_inode is not None and inode != expected_inode:
+            return False
         key = f'scope:{path}:{inode}'
         if (path / 'cgroup.freeze').read_text().strip() != '0':
             if key in self.records:
                 self.keep.add(key)
             return False
         self.track(key, display, scope=str(path), inode=inode, app=app, processes=processes)
-        return True
+        return key
 
     def paused_apps(self):
         return {record.get('app') or '?' for record in self.records.values()}
@@ -145,8 +139,8 @@ class Journal:
             else:
                 print('Nothing to pause', flush=True)
             print(f'Total: {total} processes paused', flush=True)
-        status = dict(activity='paused' if total else self.activity,
-                      pausedApps=sorted(counts), pausedProcesses=total)
+        status = {'activity': 'paused' if total else self.activity,
+                      'pausedApps': sorted(counts), 'pausedProcesses': total}
         try:
             with tempfile.NamedTemporaryFile(mode='w', dir=self.path.parent, delete=False) as file:
                 json.dump(status, file)
@@ -171,7 +165,7 @@ class Journal:
             resumed.add(record.get('app') or '?')
             del self.records[key]
             changed = True
-        if changed:
+        if changed or self.dirty:
             self.save()
         # Only apps with nothing left paused count as resumed.
         resumed -= self.paused_apps()
@@ -190,7 +184,7 @@ def hyprctl(*args):
     if not os.environ.get('HYPRLAND_INSTANCE_SIGNATURE'):
         return None
     try:
-        result = subprocess.run(['hyprctl', *args], capture_output=True, text=True, timeout=3)
+        result = subprocess.run(['hyprctl', *args], capture_output=True, text=True, timeout=3, check=False)
     except (OSError, subprocess.SubprocessError):
         return None
     return result.stdout.strip() if result.returncode == 0 else None
@@ -224,10 +218,10 @@ def quiet_not_responding(directory, paused, hide):
     try:
         record = json.loads(saved.read_text())
         if not isinstance(record, dict):
-            raise ValueError
+            raise TypeError
     except FileNotFoundError:
         record = None
-    except (OSError, ValueError):
+    except (OSError, ValueError, TypeError):
         record = {}  # Unreadable: nothing trustworthy to restore.
     if record is not None and record.get('instance') != instance:
         if not instance:
@@ -242,7 +236,7 @@ def quiet_not_responding(directory, paused, hide):
         if enabled is None:
             return
         with tempfile.NamedTemporaryFile(mode='w', dir=directory, delete=False) as file:
-            json.dump(dict(enabled=enabled, instance=instance), file)
+            json.dump({'enabled': enabled, 'instance': instance}, file)
         os.replace(file.name, saved)
         if enabled:
             set_anr_dialog(False)
@@ -261,6 +255,12 @@ def transition(display):
         journal = Journal(directory / 'stops.json')
         try:
             yield journal
-            journal.reconcile(display)
+        except BaseException:
+            # Release even on failed freezes, termination or monitoring loss.
+            journal.keep.clear()
+            raise
         finally:
-            quiet_not_responding(directory, bool(journal.records), journal.hide_not_responding)
+            try:
+                journal.reconcile(display)
+            finally:
+                quiet_not_responding(directory, bool(journal.records), journal.hide_not_responding)

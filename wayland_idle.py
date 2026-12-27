@@ -68,7 +68,7 @@ class WaylandIdle:
             def guarded(*values, callback=function):
                 try:
                     callback(*values[2:])
-                except Exception as error:
+                except Exception as error:  # noqa: BLE001 - propagate callback failures and exit cleanly
                     self.failed = str(error)
             callbacks.append(C.CFUNCTYPE(None, C.c_void_p, C.c_void_p, *args)(guarded))
         listener = (C.c_void_p * len(callbacks))(*(C.cast(c, C.c_void_p) for c in callbacks))
@@ -198,7 +198,7 @@ def gnome_watch(milliseconds, compositor_pid):
             elif watch_id == watches['active']:
                 watches['active'] = None  # Mutter removes one-shot active watches.
                 publish('active')
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - forward GLib callback errors
             fail(exc)
 
     bus.add_signal_receiver(fired, signal_name='WatchFired', dbus_interface=interface,
@@ -238,6 +238,6 @@ if __name__ == '__main__':
     try:
         # Optional third argument: "inhibitors" respects compositor idle inhibitors.
         watch(sys.argv[1], int(sys.argv[2]), sys.argv[3:] == ['inhibitors'])
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - propagate callback failures and exit cleanly
         print(f'Wayland idle monitoring unavailable: {error}', file=sys.stderr)
         raise SystemExit(1)
