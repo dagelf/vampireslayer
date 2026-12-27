@@ -20,7 +20,12 @@ visible browsers and apps playing music or video.** Keyboard or mouse input
 resumes them. This can interrupt calls, downloads and builds. Set explicit
 exceptions for anything that must stay running.
 
-This local update to 1.4.0 keeps the configured browser and Electron targets.
+**New in 1.5.0** — Hyprland's “not responding” dialog stays hidden for
+10 seconds after the last app resumes. Gaming discovers apps launched on
+hidden workspaces. Scope membership and newly discovered children get
+additional checks before suspension.
+
+Vampire Slayer keeps the configured browser and Electron targets.
 Session processes, the controller and families that cannot safely be assigned
 to one display are excluded. Gaming still pauses only off-screen apps.
 All optional exemptions start empty or disabled. Save your TOML to reload it.
@@ -75,11 +80,12 @@ client PIDs. If Gaming cannot tell what is on screen, it pauses nothing and
 reports an error. Other Wayland compositors can still use Watching, without
 `protect_visible`.
 
-Gaming decides again only when Hyprland reports a window opening, closing or
+Gaming rechecks when Hyprland reports a window opening, closing or
 moving, a workspace or monitor change, a special workspace toggling or a pin,
-when media playback changes, and at the moment the next hidden app's
+when media playback changes, an exempt worker exits or settings change, and
+when the next hidden app's
 `gaming_seconds` run out. Nothing is polled. Outside Hyprland it decides on
-entry, on media changes and at those deadlines.
+entry, on media changes, worker exits, settings changes and at those deadlines.
 
 Leaving Gaming resumes apps before entering the next mode. Returning to Watching
 starts a fresh idle interval. Suspended survives a new login.
@@ -200,7 +206,8 @@ standalone service. For an existing Firefox-only install, follow
 systemctl --user status vampireslayer.service
 journalctl --user -u vampireslayer.service
 omarchy plugin disable dagelf.vampireslayer
-systemctl --user stop vampireslayer.service  # Wait for cleanup before deleting files
+systemctl --user stop vampireslayer.service
+# Wait for the dialog grace period to finish before deleting files.
 omarchy plugin remove dagelf.vampireslayer
 ```
 
@@ -226,7 +233,11 @@ cp -n ~/.config/omarchy/plugins/dagelf.vampireslayer/background-suspend.toml ~/.
 
 Save `~/.config/vampireslayer/background-suspend.toml` to apply changes immediately.
 Watching and Gaming use inotify for both ordinary saves and atomic replacement.
-An invalid edit leaves the previous policy in effect. Check
+An invalid edit leaves the previous policy in effect. Removing the personal
+file or moving it away restores the bundled defaults after a 250 ms grace
+period for editor replacements. **This removes personal exceptions.** A
+missing explicit `--config` keeps the last valid policy until you replace it.
+Check
 `journalctl --user -u vampireslayer.service -f` for reloads and errors.
 Changing the idle interval, inhibitor subscription or media monitoring
 rebuilds the affected watchers and releases existing pauses first.
@@ -268,26 +279,33 @@ display. Standalone Watching can also monitor independent X11/VNC displays.
 Each desktop has its own idle state; all apps on an active desktop stay awake. XTEST-generated input is ignored on
 X11; on Wayland, the compositor decides which activity resets its idle counter.
 
-A paused app cannot answer Hyprland's pings, so after about 4.5 seconds
-Hyprland offers to kill it in a "not responding" dialog. By default
-(`hide_not_responding = true`) Vampire Slayer turns that dialog off while
-anything is paused and puts your setting back as soon as nothing is. The
-setting it saved survives a crash: the next resume, including the one when the
-service stops, restores it. The saved setting belongs to the Hyprland session
-that hid the dialog, and is kept until Hyprland accepts it back. Reloading the
-Hyprland config while apps are paused turns the dialog back on until the next
-pause.
+A paused app cannot answer Hyprland's pings. By default Vampire Slayer
+hides the desktop-wide "not responding" dialog during a pause and for
+**10 seconds after the last app resumes**. This gives apps time to handle
+queued pings. Input resumes the apps immediately. Another pause cancels
+the pending restore and the next resume starts a fresh interval.
 
-An app alone in its own systemd scope (Omarchy launches apps into one, and
-Chrome makes its own) is frozen as a whole with `systemctl --user freeze`, so
-every process, including ones it starts later, stops at once. A helper the app
-left behind (reparented to systemd) still counts when its executable sits
-beside the app's. When the scope holds anything else, for example Firefox
-started from a terminal, processes are stopped one by one, and the scan is
-repeated (up to three times) for children started meanwhile.
+Set `restore_dialog_seconds = 0` for immediate restoration or
+`hide_not_responding = false` to leave the setting alone. A dialog that
+was already disabled stays disabled. The saved preference and deadline
+survive watcher restarts. Restoration checks the Hyprland session and the
+recovery journal again. A one-shot systemd user timer can finish the restore
+after the watcher exits. If the user manager is unavailable, a local timer
+runs instead and the command can stay alive until cleanup finishes.
+Wait for restoration before removing the plugin files. Reloading Hyprland's
+configuration can independently change the dialog setting.
 
-If you come back while a pause is being worked out, it is abandoned before any
-app is stopped (Wayland). Resuming never waits for a scan.
+An ordinary systemd app scope freezes as a unit only when the watcher
+can account for its live members. Sharing an executable directory does
+not establish ownership. For a shared scope, the watcher stops verified
+family members individually and rechecks for new children up to three
+times. A new exception releases the family. A dedicated launch scope
+with uncertain membership stays running.
+
+The watcher checks for returning Wayland input before freezing a scope
+or signalling a process. If input arrives while a stop is in flight,
+the watcher releases its stops on that display as soon as it can.
+Resuming requires no process scan.
 
 Follow decisions with `journalctl --user -u vampireslayer.service -f`.
 The normal log includes the idle threshold, paused names and process counts,
@@ -368,7 +386,8 @@ Use [`background-suspend.toml`](background-suspend.toml) as the policy reference
 | `idle_minutes` | 1 by default. Accepts whole minutes from 1 to 71582. |
 | `respect_inhibitors` | `false`: only input decides idle; app keep-awake requests and Stay Awake are overridden. `true`: see [Keep-awake requests](#keep-awake-requests-respect_inhibitors). |
 | `hide_not_responding` | `true`: Hyprland's "not responding" dialog is off while apps are paused, then restored. `false`: leave it alone. |
-| `protect_visible` | `false`. Enable to spare families with a window on screen in Watching. Requires Hyprland or X11. |
+| `restore_dialog_seconds` | 10 seconds after the last resume. Accepts 0 to 3600 whole seconds. |
+| `protect_visible` | `false`. Enable to spare families on screen in Watching. Requires Hyprland or X11. If visibility is unknown, the whole display stays running. |
 | `gaming_seconds` | 30 by default (0 to 86400). Gaming pauses an app once none of its windows has been on screen this long. |
 | `gaming_ignore` | `[]`. Apps Gaming always leaves running, in addition to `ignore`. |
 | `debug` | `false`. Enable for extra discovery and media details. |
@@ -500,7 +519,7 @@ that started inside a scope and then failed is never launched a second time.
 
 The watcher uses the cgroup freezer for these scopes, including helpers that
 have reparented away from the browser. Media, ignore and worker exemptions still
-apply. Other apps retain the signal backend. Shared desktop session scopes are
+apply. Shared desktop session scopes are
 never frozen, and a failed scope freeze never falls back to per-process SIGSTOP.
 The earlier `firefox-browser.scope` launch recipe is also recognized.
 

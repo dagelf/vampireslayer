@@ -1,5 +1,28 @@
 # Validation
 
+## 1.5.0 — safer suspension and delayed dialog restoration (2026-12-27)
+
+- The Python suite ran 119 tests with 4 skips and no failures using
+  `/usr/bin/python3`. Private bus wrappers cover three of the skipped tests.
+  The fourth is the opt-in systemd test.
+- Disposable processes verified family exemptions after a late fork,
+  worker exit, interrupted signal batches, hidden Gaming launches and
+  recovery. Synthetic cgroups covered unrelated neighbors, PID reuse,
+  unreadable membership, changed membership and failed freezes.
+- Private Xvfb and headless Mutter previews identified Firefox and Chromium
+  on both desktops. Chromium required socket evidence in both cases.
+- With a fake `hyprctl` and the standalone timer fallback, the default
+  restore ran 10.08 seconds after invoking resume. Simulated clocks covered
+  a second pause, another display, a restarted watcher, an originally
+  disabled dialog, zero delay and failed restoration.
+- Ruff and ShellCheck passed. Qt 6 lint reported unavailable Quickshell and
+  Omarchy imports. The full offscreen shell test and Omarchy validator
+  require those tools, which were unavailable here.
+- The live systemd check could not connect to the user bus (operation not
+  permitted). Live scope freezing, the systemd timer and real Hyprland
+  dialog timing remain unverified in this run. Earlier results below apply
+  to previous releases.
+
 ## Local policy update (2026-12-27)
 
 Run the Python suite with a private runtime directory and disposable fixtures.

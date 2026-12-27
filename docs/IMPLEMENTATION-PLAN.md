@@ -1,7 +1,8 @@
 # Vampire Slayer suspension and recovery plan
 
-Status — proposed work against `9e13bf4`. Implement in the order below.
-Add a failing regression test before each behavior fix.
+Original plan for 1.5.0 against `9e13bf4`. See [validation](VALIDATION.md)
+for results and limitations. The final release also adds a configurable
+10-second grace period before restoring the Hyprland dialog.
 
 The goal is to stop unnecessary browser and Electron work while the user is
 away or gaming. Keep resume fast, respect explicit exceptions across the
@@ -65,8 +66,8 @@ the original session.
 
 **Acceptance.** Cover missing workspace fields, no monitors, valid empty
 workspaces, multiple monitors, pins and scratchpads. Exercise loss of visibility
-while paused. Replace the stale expectation in
-`tests/test_gaming.py::test_window_events_decide_only_when_the_screen_changes`.
+while paused. Verify hidden launches in
+`tests/test_gaming.py::test_hidden_open_forces_one_decision_per_batch`.
 With a fake clock and no other pending deadlines, open a hidden app, verify
 it runs at 29 seconds and pauses at 30, then show it and check immediate
 resume. Repeat with close, PID reuse and a burst of duplicate events.
