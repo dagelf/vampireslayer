@@ -3,12 +3,13 @@
 import argparse
 import os
 import json
+import math
 from pathlib import Path
 import subprocess
 import tempfile
 
 from suspension import runtime_dir
-from vs_policy import CONFIG, PolicyWatch, load_policy
+from vs_policy import CONFIG, PolicyWatch, effective_path, load_policy, user_config
 
 ROOT = Path(__file__).resolve().parent
 UNIT = 'vampireslayer.service'
@@ -18,15 +19,11 @@ ENVIRONMENT = ('DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BU
 ICON_STYLES = json.loads((ROOT / 'icons.json').read_text())
 
 
-def user_config():
-    return Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home() / '.config'))) / 'vampireslayer/background-suspend.toml'
-
-
 def settings(policy=None):
     if policy is None:
         path = user_config()
         try:
-            policy = load_policy(path if path.exists() else CONFIG)
+            policy = load_policy(effective_path(path, CONFIG))
         except (OSError, ValueError):
             policy = load_policy(CONFIG)
     style = policy.icon_style
@@ -173,9 +170,22 @@ def observe():
         bus.add_signal_receiver(unit_changed, signal_name=event,
                                 dbus_interface=name + '.Manager', bus_name=name)
 
-    def saved(_fd, _condition):
+    timer = None
+
+    def reload_settings():
+        nonlocal timer
+        timer = None
         if config.reload() is not None:
             changed()
+        timeout = config.timeout()
+        if timeout is not None:
+            timer = GLib.timeout_add(math.ceil(timeout * 1000), reload_settings)
+        return False
+
+    def saved(_fd, _condition):
+        if timer is not None:
+            GLib.source_remove(timer)
+        reload_settings()
         return True
 
     def activity_changed(_monitor, src, dest, _event):
@@ -196,6 +206,8 @@ def observe():
             publish()
             loop.run()
         finally:
+            if timer is not None:
+                GLib.source_remove(timer)
             monitor.cancel()
             GLib.source_remove(source)
     if failure:

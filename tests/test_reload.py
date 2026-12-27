@@ -174,3 +174,51 @@ class ReloadTests(IsolatedTest):
                 GLib.source_remove(timer)
         self.assertEqual(states[0]['idleMinutes'], 9)
         self.assertFalse(states[0]['protectVisible'])
+
+    def test_removal_waits_then_falls_back_and_recreation_wins(self):
+        user = self.base / 'user.toml'
+        user.write_text('idle_minutes=7')
+        with PolicyWatch(user, self.path) as config, mock.patch('time.monotonic') as now:
+            self.assertEqual(config.initial().idle_minutes, 7)
+            now.return_value = 10
+            user.rename(self.base / 'backup')
+            self.assertIsNone(config.reload())
+            self.assertEqual(config.timeout(), .25)
+            now.return_value = 10.125
+            user.write_text('idle_minutes=4')
+            self.assertEqual(config.reload().idle_minutes, 4)
+            self.assertIsNone(config.timeout())
+            user.unlink()
+            self.assertIsNone(config.reload())
+            now.return_value = 11
+            self.assertEqual(config.reload().idle_minutes, 1)
+            self.assertIsNone(config.timeout())
+            user.write_text('idle_minutes=6')
+            self.assertEqual(config.reload().idle_minutes, 6)
+
+    def test_missing_explicit_and_invalid_fallback_preserve_last_good(self):
+        fallback = self.base / 'invalid.toml'
+        fallback.write_text('debug=')
+        with PolicyWatch(self.path, fallback) as other, mock.patch('time.monotonic') as now:
+            other.initial()
+            now.return_value = 1
+            self.path.unlink()
+            for config in (self.config, other):
+                self.assertIsNone(config.reload())
+                self.assertEqual(config.timeout(), .25)
+            now.return_value = 2
+            for config in (self.config, other):
+                self.assertIsNone(config.reload())
+                self.assertIsNone(config.timeout())
+                self.assertEqual(config.current, self.policy)
+
+    def test_watching_deletion_deadline_wakes_without_input(self):
+        user = self.base / 'personal'
+        user.write_text('idle_minutes=7')
+        sockets = self.base / 'sockets'
+        sockets.mkdir()
+        with PolicyWatch(user, self.path) as config, mock.patch.object(app, 'XSOCKETS', sockets), \
+             mock.patch.object(app, 'app_signal'):
+            policy = config.initial()
+            user.unlink()
+            self.assertEqual(app.watch(420, policy, config=config).idle_minutes, 1)

@@ -26,12 +26,10 @@ from app_freezer import app_scope, freeze_family
 from desktop import (DesktopSockets, inhibitor_apps, inhibitor_matches, omarchy_idle_status,
                      visible_clients)
 from suspension import transition
-from vs_policy import Policy, PolicyWatch, load_policy
+from vs_policy import CONFIG, Policy, PolicyWatch, effective_path, load_policy, user_config
 
 SERVICE = 'background-suspend.service'
 XSOCKETS = Path('/tmp/.X11-unix')
-CONFIG = Path(__file__).resolve().with_suffix('.toml')
-USER_CONFIG = Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home() / '.config'))) / 'vampireslayer/background-suspend.toml'
 
 
 def matches(patterns, names):
@@ -789,8 +787,10 @@ def watch(seconds, policy=None, omarchy=False, config=None):
                 live = [s for s in sessions.values() if s.ready and not s.process.stdout.closed]
                 deadlines = [timeout for s in live
                              if (timeout := s.idle.timeout()) is not None]
+                if config and config.deadline is not None:
+                    deadlines.append(config.timeout())
                 ready = selector.select(min(deadlines, default=None))
-                if config and any(key.fileobj is config for key, _ in ready):
+                if config and config.ready(ready):
                     updated = config.reload()
                     if updated is not None:
                         # Only changes to helper subscriptions need a fresh session.
@@ -1003,8 +1003,10 @@ def gaming_watch(policy, omarchy=False, config=None):
                     while True:  # Nothing can change the decision; wait for stop.
                         signal.pause()
                 timeout = None if deadline is None else max(0, deadline - time.monotonic())
+                if config and config.deadline is not None:
+                    timeout = min(timeout, config.timeout()) if timeout is not None else config.timeout()
                 ready = selector.select(timeout)
-                if config and any(key.fileobj is config for key, _ in ready):
+                if config and config.ready(ready):
                     updated = config.reload()
                     if updated is not None:
                         if updated.needs_media != policy.needs_media:
@@ -1095,7 +1097,7 @@ def main():
         signal.signal(signal.SIGTERM, stop)
         signal.signal(signal.SIGINT, stop)
         # Subscribe before reading so a save during startup is never lost.
-        with PolicyWatch(args.config or USER_CONFIG, None if args.config else CONFIG,
+        with PolicyWatch(args.config or user_config(), None if args.config else CONFIG,
                          read_policy) as config:
             try:
                 policy = config.initial()
@@ -1113,7 +1115,7 @@ def main():
         return 0
 
     try:
-        policy = read_policy(args.config or (USER_CONFIG if USER_CONFIG.exists() else CONFIG))
+        policy = read_policy(args.config or (effective_path(user_config(), CONFIG)))
     except (OSError, ValueError) as error:
         parser.error(str(error))
     if args.action == 'list':

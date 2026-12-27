@@ -109,7 +109,7 @@ class PluginTests(IsolatedTest):
             user.write_text('')
             for options, expected in (([], user), (['--config', str(app.CONFIG)], app.CONFIG)):
                 with mock.patch.object(sys, 'argv', ['background-suspend', 'list', *options]), \
-                     mock.patch.object(app, 'USER_CONFIG', user), \
+                     mock.patch.object(app, 'user_config', return_value=user), \
                      mock.patch.object(app, 'load_policy', wraps=app.load_policy) as load, \
                      mock.patch.object(app, 'process_snapshot', return_value={}):
                     self.assertEqual(app.main(), 0)

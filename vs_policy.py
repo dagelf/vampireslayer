@@ -5,9 +5,24 @@ import os
 from pathlib import Path
 import struct
 import sys
+import time
 import tomllib
 
 CONFIG = Path(__file__).with_name('background-suspend.toml')
+
+
+def user_config():
+    base = os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config'
+    return Path(base) / 'vampireslayer' / CONFIG.name
+
+
+def effective_path(path, fallback):
+    if fallback is not None:
+        try:
+            path.stat()
+        except FileNotFoundError:
+            return fallback
+    return path
 
 
 @dataclass
@@ -66,10 +81,10 @@ def load_policy(path=CONFIG):
             raise ValueError(f'{key} must be true or false')
     if 'icon_style' in data and not isinstance(data['icon_style'], str):
         raise ValueError('icon_style must be a string')
-    minutes = data.get('idle_minutes', 1)
+    minutes = data.get('idle_minutes', Policy.idle_minutes)
     if type(minutes) is not int or not 1 <= minutes <= 71582:
         raise ValueError('idle_minutes must be an integer between 1 and 71582')
-    seconds = data.get('gaming_seconds', 30)
+    seconds = data.get('gaming_seconds', Policy.gaming_seconds)
     if type(seconds) is not int or not 0 <= seconds <= 86400:
         raise ValueError('gaming_seconds must be an integer between 0 and 86400')
     return Policy(**data)
@@ -77,7 +92,9 @@ def load_policy(path=CONFIG):
 
 # inotify_event contains a padded, NUL-terminated name after the header.
 _EVENT = struct.Struct('iIII')
-_CLOSE_WRITE, _MOVED_TO, _OVERFLOW = 0x8, 0x80, 0x4000
+_CLOSE_WRITE, _MOVED_FROM, _MOVED_TO, _DELETE, _OVERFLOW = 8, 64, 128, 512, 0x4000
+_SAVE = _CLOSE_WRITE | _MOVED_TO
+_REMOVAL = _MOVED_FROM | _DELETE
 
 
 class PolicyWatch:
@@ -88,6 +105,7 @@ class PolicyWatch:
         self.path, self.fallback, self.read = path, fallback, read
         self.targets = {}
         self.current = None
+        self.deadline = None
 
     def __enter__(self):
         if self.fallback:
@@ -100,7 +118,7 @@ class PolicyWatch:
             for path in (self.path, self.fallback):
                 if path is None:
                     continue
-                wd = libc.inotify_add_watch(self.fd, os.fsencode(path.parent), _CLOSE_WRITE | _MOVED_TO)
+                wd = libc.inotify_add_watch(self.fd, os.fsencode(path.parent), _SAVE | _REMOVAL)
                 if wd < 0:
                     raise OSError(ctypes.get_errno(), 'Cannot watch policy directory', path.parent)
                 self.targets[wd, os.fsencode(path.name)] = path
@@ -116,12 +134,20 @@ class PolicyWatch:
         return self.fd
 
     def initial(self):
-        path = self.path if self.path.exists() or not self.fallback else self.fallback
+        path = effective_path(self.path, self.fallback)
         self.current = self.read(path)
         return self.current
 
+    def timeout(self):
+        if self.deadline is not None:
+            return max(0, self.deadline - time.monotonic())
+        return None
+
+    def ready(self, events):
+        return self.timeout() == 0 or any(key.fileobj is self for key, _ in events)
+
     def reload(self):
-        changed = set()
+        changed = {}
         while True:
             try:
                 data = os.read(self.fd, 65536)
@@ -134,15 +160,27 @@ class PolicyWatch:
                 name = data[offset:offset + size].rstrip(b'\0')
                 offset += size
                 if mask & _OVERFLOW:
-                    changed.update(self.targets.values())
+                    changed.update(dict.fromkeys(self.targets.values(), _OVERFLOW))
                 elif (wd, name) in self.targets:
-                    changed.add(self.targets[wd, name])
-        if not changed:
+                    changed[self.targets[wd, name]] = mask
+        # Editors can rename the old file and save the replacement in a
+        # separate batch. Never block input or apply defaults in that gap.
+        if self.path in changed:
+            if changed[self.path] & _REMOVAL:
+                self.deadline = time.monotonic() + .25
+                return None
+            self.deadline = None
+        expired = self.timeout() == 0
+        if self.deadline is not None and not expired:
             return None
-        path = self.path if self.path in changed or self.path.exists() else self.fallback
-        if path not in changed:
+        if not changed and not expired:
             return None
+        self.deadline = None
+        path = self.path
         try:
+            path = effective_path(self.path, self.fallback)
+            if not expired and self.path not in changed and path not in changed:
+                return None
             policy = self.read(path)
         except (OSError, ValueError) as error:
             if self.log:
