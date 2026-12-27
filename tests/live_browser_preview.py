@@ -32,6 +32,9 @@ def check(launcher, platform, windowless):
                 args.append('about:blank')
         expected = ('wayland:' + os.path.join(env['XDG_RUNTIME_DIR'], env['WAYLAND_DISPLAY'])
                     if platform == 'wayland' else env['DISPLAY'])
+        # Private Mutter and bare Xvfb cannot report the focused window.
+        config = Path(home) / 'policy.toml'
+        config.write_text((ROOT / 'background-suspend.toml').read_text() + '\nprotect = "none"\n')
         child = subprocess.Popen([launcher, *args], env=env)
         try:
             time.sleep(3)
@@ -39,7 +42,7 @@ def check(launcher, platform, windowless):
                 raise RuntimeError(f'{name} exited before inspection')
             environ = Path(f'/proc/{child.pid}/environ').read_bytes()
             output = subprocess.check_output([ROOT / 'background-suspend', 'list', '--config',
-                                              ROOT / 'background-suspend.toml'], env=env,
+                                              config], env=env,
                                              timeout=12, text=True)
             rows = [line.split('\t') for line in output.splitlines() if line.startswith(f'{child.pid}\t')]
             if len(rows) != 1 or rows[0][1] != expected or not rows[0][-1].startswith('suspend'):

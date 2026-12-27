@@ -202,7 +202,7 @@ class RestoreTimerTests(IsolatedTest):
     def test_worker_does_not_restore_while_any_display_is_paused(self):
         directory = suspension.runtime_dir()
         record = {'instance': '', 'enabled': True, 'restore_at': 0}
-        suspension.save_dialog(directory / 'anr.json', record)
+        suspension.save_json(directory / 'anr.json', record)
         journal = suspension.Journal(directory / 'stops.json')
         journal.records['another-display'] = {'display': ':other'}
         journal.save()
@@ -224,6 +224,8 @@ class RecoveryTests(IsolatedTest):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(mock.patch.dict(os.environ, {'XDG_RUNTIME_DIR': str(self.directory)}))
         self.display = f':recovery-{os.getpid()}'
+        self.policy = vs_policy.load_policy()
+        self.policy.protect = 'none'
 
     def test_resume_survives_watcher_death_and_new_or_malformed_policy(self):
         pids = self.browser(self.display)
@@ -231,7 +233,8 @@ class RecoveryTests(IsolatedTest):
         script = Path(app.__file__)
         for text in ('ignore = ["firefox"]', 'bad = ['):
             code = ('import vs_engine as engine; import os,sys; '
-                    'engine.app_signal("SIGSTOP", sys.argv[1], set()); os._exit(7)')
+                    'policy = engine.load_policy(); policy.protect = "none"; '
+                    'engine.app_signal("SIGSTOP", sys.argv[1], set(), policy); os._exit(7)')
             result = subprocess.run([sys.executable, '-B', '-c', code, self.display], check=False,
                                     cwd=Path(__file__).parent.parent)
             self.assertEqual(result.returncode, 7)
@@ -245,8 +248,8 @@ class RecoveryTests(IsolatedTest):
         second = self.browser(self.display + 'b')
         os.kill(first[0], signal.SIGSTOP)
         self.assert_state(first[:1], True)
-        engine.app_signal('SIGSTOP', self.display, set())
-        engine.app_signal('SIGSTOP', self.display + 'b', set())
+        engine.app_signal('SIGSTOP', self.display, set(), self.policy)
+        engine.app_signal('SIGSTOP', self.display + 'b', set(), self.policy)
         engine.app_signal('SIGCONT', self.display)
         self.assert_state(first[1:], False)
         self.assert_state([first[0], *second], True)
@@ -256,7 +259,7 @@ class RecoveryTests(IsolatedTest):
 
     def test_orphans_and_partial_failure_remain_recoverable(self):
         root, child = self.browser(self.display)
-        engine.app_signal('SIGSTOP', self.display, set())
+        engine.app_signal('SIGSTOP', self.display, set(), self.policy)
         self.assert_state([root, child], True)
         release_child = suspension.release
 
@@ -273,7 +276,7 @@ class RecoveryTests(IsolatedTest):
         with suspension.transition(None) as journal:
             self.assertEqual(len(journal.records), 1)
         # Repeat with a disappeared root. Recovery cannot depend on ancestry.
-        engine.app_signal('SIGSTOP', self.display, set())
+        engine.app_signal('SIGSTOP', self.display, set(), self.policy)
         self.assert_state([root, child], True)
         os.kill(root, signal.SIGKILL)
         engine.app_signal('SIGCONT')
@@ -414,7 +417,7 @@ class DesktopTests(IsolatedTest):
         self.assertIsNone(engine.exemption(discord, [discord], policy, set(), engine.View(visible=set())))
         self.assertEqual(engine.exemption(slack, [slack, child], policy, set(), engine.View(visible={10})),
                          'on screen')
-        self.assertIsNone(engine.exemption(slack, [slack, child], policy, set(), engine.View()))
+        self.assertIsNone(engine.exemption(slack, [slack, child], policy, set()))
 
     def test_watching_protects_the_app_on_screen(self):
         display = f':visible-{os.getpid()}'
@@ -438,7 +441,7 @@ class DesktopTests(IsolatedTest):
         focused = fixtures.IdleTests.browser(self, display, name='slack')
         shown = fixtures.IdleTests.browser(self, display, name='slack')
         policy = vs_policy.load_policy()
-        policy.protect = 'focused'
+        self.assertEqual(policy.protect, 'focused')
         log = io.StringIO()
         with mock.patch.object(engine, 'own_display', return_value=True), \
              mock.patch.object(engine, 'visible_clients', return_value={focused[0], shown[0]}) as visible, \
@@ -471,6 +474,50 @@ class DesktopTests(IsolatedTest):
             query.side_effect = ['_NET_ACTIVE_WINDOW(WINDOW): window id # 0x0\n']
             self.assertEqual(desktop.focused_clients(), set())
 
+    def test_x11_unknown_is_distinct_from_no_windows(self):
+        with mock.patch.object(subprocess, 'check_output') as query:
+            query.return_value = '_NET_CLIENT_LIST(WINDOW): window id # \n'
+            self.assertEqual(desktop.x11_clients(display=':92'), set())
+            self.assertEqual(query.call_args.kwargs['env']['DISPLAY'], ':92')
+            for active in ('0x0oops', '0x0, 0x1', '', '0x100000000'):
+                query.return_value = '_NET_ACTIVE_WINDOW(WINDOW): window id # ' + active
+                self.assertIsNone(desktop.x11_clients(True))
+            query.return_value = '_NET_CLIENT_LIST(WINDOW): bad'
+            self.assertIsNone(desktop.x11_clients())
+            query.side_effect = ['_NET_ACTIVE_WINDOW(WINDOW): window id # 0x1',
+                                 '_NET_WM_PID: not found.']
+            self.assertIsNone(desktop.x11_clients(True))
+
+    def test_preview_queries_once_per_display_and_keeps_focused_child(self):
+        procs = {pid: vs_processes.Process(pid, parent, pid, ('slack',), '/bin/slack', display)
+                 for pid, parent, display in [(11, 1, ':9'), (12, 11, ':9'), (13, 1, ':9'), (14, 1, ':8')]}
+        log = io.StringIO()
+        with mock.patch.object(sys, 'argv', ['background-suspend', 'list']), \
+             mock.patch.object(engine, 'process_snapshot', return_value=procs), \
+             mock.patch.object(vs_processes, 'app_scope', return_value=None), \
+             mock.patch.object(engine, 'x11_clients', side_effect=[{12}, None]) as query, \
+             redirect_stdout(log):
+            self.assertEqual(app.main(), 0)
+        self.assertEqual(query.call_args_list, [mock.call(True, ':9'), mock.call(True, ':8')])
+        self.assertIn('11\t:9\tslack\t2\tkeep: focused', log.getvalue())
+        self.assertIn('13\t:9\tslack\t1\tsuspend', log.getvalue())
+        self.assertIn('14\t:8\tslack\t1\tkeep: window list unknown', log.getvalue())
+
+    def test_focus_moves_to_another_family_during_late_fork(self):
+        display = f':moving-{os.getpid()}'
+        focused = fixtures.IdleTests.browser(self, display, name='slack')
+        other = fixtures.IdleTests.browser(self, display, name='slack')
+        snapshot = vs_processes.process_snapshot()
+        full = {pid: snapshot[pid] for pid in focused + other}
+        initial = {pid: proc for pid, proc in full.items() if pid != other[1]}
+        with mock.patch.object(engine, 'process_snapshot', side_effect=[initial, full, full]), \
+             mock.patch.object(engine, 'own_display', return_value=True), \
+             mock.patch.object(engine, 'focused_clients', side_effect=[set(), {focused[1]}]):
+            engine.app_signal('SIGSTOP', display, set())
+        fixtures.IdleTests.assert_state(self, focused, False)
+        fixtures.IdleTests.assert_state(self, other, True)
+        engine.app_signal('SIGCONT', display)
+
     def test_input_during_a_pause_abandons_it(self):
         display = f':abandon-{os.getpid()}'
         pids = fixtures.IdleTests.browser(self, display, name='slack')
@@ -486,8 +533,10 @@ class DesktopTests(IsolatedTest):
     def test_interrupted_pid_batch_only_resumes_attempted_targets(self):
         display = f':partial-{os.getpid()}'
         family = fixtures.IdleTests.browser(self, display)
+        policy = vs_policy.load_policy()
+        policy.protect = 'none'
         with mock.patch.object(signal, 'pidfd_send_signal', wraps=signal.pidfd_send_signal) as send:
-            engine.app_signal('SIGSTOP', display, set(), interrupted=lambda: send.called)
+            engine.app_signal('SIGSTOP', display, set(), policy, interrupted=lambda: send.called)
             self.assertEqual([call.args[1] for call in send.call_args_list],
                              [signal.SIGSTOP, signal.SIGCONT])
         fixtures.IdleTests.assert_state(self, family, False)
@@ -496,9 +545,11 @@ class DesktopTests(IsolatedTest):
     def test_each_initial_target_pinned_once_and_resume_needs_no_scan(self):
         display = f':many-{os.getpid()}'
         families = [fixtures.IdleTests.browser(self, display) for _ in range(4)]
+        policy = vs_policy.load_policy()
+        policy.protect = 'none'
         with mock.patch.object(engine, 'pin', wraps=engine.pin) as pin, \
              mock.patch.object(engine, 'process_snapshot', wraps=engine.process_snapshot) as scan:
-            engine.app_signal('SIGSTOP', display, set())
+            engine.app_signal('SIGSTOP', display, set(), policy)
             self.assertCountEqual([call.args[0].pid for call in pin.call_args_list],
                                   [pid for family in families for pid in family])
             self.assertEqual(scan.call_count, 2)
@@ -576,6 +627,7 @@ class DesktopTests(IsolatedTest):
         display = f':unknown-{os.getpid()}'
         family = fixtures.IdleTests.browser(self, display)
         policy = vs_policy.load_policy()
+        policy.protect = 'none'
         engine.app_signal('SIGSTOP', display, set(), policy)
         fixtures.IdleTests.assert_state(self, family, True)
         policy.protect = 'visible'
@@ -622,7 +674,7 @@ class DesktopTests(IsolatedTest):
             config.write_text('gaming = ["slack"]\n')
             policy = vs_policy.load_policy(config)
             self.assertEqual(policy.gaming_ignore, [])
-            self.assertEqual((policy.gaming_seconds, policy.protect, policy.debug), (30, 'none', False))
+            self.assertEqual((policy.gaming_seconds, policy.protect, policy.debug), (30, 'focused', False))
             config.write_text('gaming_ignore = []\ngaming_seconds = 0\nprotect = "focused"\ndebug = true\n')
             policy = vs_policy.load_policy(config)
             self.assertEqual((policy.gaming_ignore, policy.gaming_seconds, policy.protect, policy.debug),
@@ -631,7 +683,6 @@ class DesktopTests(IsolatedTest):
                 config.write_text(f'protect_visible = {old}\n')
                 self.assertEqual(vs_policy.load_policy(config).protect, mode)
             for text in ('gaming_seconds = -1', 'gaming_seconds = 1.5', 'protect_visible = 1', 'protect = "all"', 'protect = true',
-                         'protect = "none"\nprotect_visible = true',
                          'gaming_ignore = "discord"', 'restore_dialog_seconds = -1',
                          'restore_dialog_seconds = true', 'restore_dialog_seconds = 3601'):
                 config.write_text(text)

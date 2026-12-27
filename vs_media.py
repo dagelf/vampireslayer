@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-from vs_helpers import stop_helper
+from vs_helpers import lines_from, stop_helper
 
 
 def start_media():
@@ -134,20 +134,20 @@ def media_snapshot():
             left = deadline - time.monotonic()
             if left <= 0 or not select.select([process.stdout], [], [], left)[0]:
                 raise RuntimeError('Media status timed out; no apps suspended')
-            data = os.read(process.stdout.fileno(), 65536)
-            if not data:
-                raise RuntimeError('Media watcher ended; no apps suspended')
-            buffer += data
-            lines = buffer.split(b'\n')
-            buffer = lines.pop()
-            if len(buffer) > 65536:
-                raise ValueError('Oversized media update')
-            for line in lines:
-                pids = parse_media(line)
-                if pids is not None:
-                    return set(pids)
+            buffer, playing = read_media(process.stdout.fileno(), buffer)
+            if playing is not None:
+                return playing
     finally:
         stop_helper(process)
+
+
+def read_media(fd, buffer):
+    """The newest snapshot wins. A partial last message means playback is unknown."""
+    data = os.read(fd, 65536)
+    if not data:
+        raise RuntimeError('Media watcher ended')
+    buffer, lines = lines_from(buffer, data)
+    return buffer, None if buffer or not lines else parse_media(lines[-1])
 
 
 def parse_media(line):
@@ -155,4 +155,4 @@ def parse_media(line):
     if pids is not None and (not isinstance(pids, list) or
                             any(type(p) is not int or p <= 0 for p in pids)):
         raise ValueError('Invalid media PID list')
-    return pids
+    return None if pids is None else set(pids)

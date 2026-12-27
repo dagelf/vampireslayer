@@ -48,6 +48,20 @@ class ReloadTests(IsolatedTest):
         self.path.write_text('debug=true')
         self.assertTrue(self.reload().debug)
 
+    def test_protect_visible_wins_on_reload_until_removed(self):
+        from test_plugin import service
+
+        for text, mode in (('protect = "visible"\nprotect_visible = false', 'none'),
+                           ('protect_visible = true\nprotect = "none"', 'visible'),
+                           ('# protect = "focused"', 'focused')):
+            self.path.write_text(text)
+            state = service.settings(self.reload())
+            self.assertEqual(state['protect'], mode)
+            self.assertEqual(state['protectVisible'], mode == 'visible')
+        self.path.write_text('protect_visible = "false"\nprotect = "none"')
+        self.assertIsNone(self.reload())
+        self.assertEqual(self.config.current.protect, 'focused')
+
     def test_first_user_save_supersedes_defaults(self):
         user = self.base / 'new' / self.path.name
         with PolicyWatch(user, self.path) as config:
@@ -144,7 +158,7 @@ class ReloadTests(IsolatedTest):
             start.assert_called_once()
 
     def test_cli_overrides_survive_reload(self):
-        def watch(seconds, policy, omarchy, config):
+        def watch(seconds, policy, config):
             self.path.write_text('idle_minutes=3\nignore=["slack"]')
             updated = config.reload()
             self.assertEqual(updated.idle_minutes, 7)

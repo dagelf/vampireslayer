@@ -121,7 +121,7 @@ class FreezerTests(IsolatedTest):
         self.enterContext(mock.patch.object(engine, 'pin', side_effect=lambda _: os.open(os.devnull, os.O_RDONLY)))
         self.send = self.enterContext(mock.patch.object(engine.signal, 'pidfd_send_signal'))
         self.run = self.enterContext(mock.patch.object(freezer.subprocess, 'run'))
-        self.policy = vs_policy.Policy(['firefox'], [], [], [], detect_electron=False)
+        self.policy = vs_policy.Policy(['firefox'], [], [], [], detect_electron=False, protect='none')
 
     def pause(self, interrupted=None):
         engine.app_signal('SIGSTOP', ':test', set(), self.policy, interrupted=interrupted)

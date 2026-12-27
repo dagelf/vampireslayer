@@ -140,20 +140,44 @@ def inhibitor_matches(app, members):
     return False
 
 
-def x11_clients():
-    def query(*args):
-        return subprocess.check_output(['xprop', *args], env={**os.environ, 'LC_ALL': 'C'},
-                                       timeout=1, text=True)
-    listing = query('-root', '_NET_CLIENT_LIST')
-    if '(WINDOW)' not in listing:
-        return None
-    owners = set()
-    for window in re.findall(r'0x[0-9a-fA-F]+', listing):
-        match = re.search(r'= ([1-9][0-9]*)$', query('-id', window, '_NET_WM_PID'))
-        if not match:
+def x11_clients(focused=False, display=None):
+    """X11 has no workspace event feed here. Protect all managed windows in visible mode."""
+    env = {**os.environ, 'LC_ALL': 'C'}
+    if display is not None:
+        # Only connect to local servers, never to arbitrary process-supplied hosts.
+        if not re.fullmatch(r':[0-9]{1,5}', display):
             return None
-        owners.add(int(match[1]))
-    return owners
+        env['DISPLAY'] = display
+
+    def query(*args):
+        return subprocess.check_output(['xprop', *args], env=env, timeout=1, text=True).strip()
+
+    key = '_NET_ACTIVE_WINDOW' if focused else '_NET_CLIENT_LIST'
+    try:
+        prefix = key + '(WINDOW): window id #'
+        listing = query('-root', key)
+        if not listing.startswith(prefix):
+            return None
+        ids = listing[len(prefix):].strip()
+        if not ids and not focused:
+            return set()
+        windows = ids.split(', ')
+        if focused and len(windows) != 1:
+            return None
+        owners = set()
+        for window in windows:
+            if not re.fullmatch(r'0x[0-9a-fA-F]{1,8}', window):
+                return None
+            if int(window, 16) == 0:
+                return set() if focused else None
+            owner = query('-id', window, '_NET_WM_PID')
+            pid = re.fullmatch(r'_NET_WM_PID\(CARDINAL\) = ([1-9][0-9]*)', owner)
+            if not pid:
+                return None
+            owners.add(int(pid[1]))
+        return owners
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return None
 
 
 def hyprctl_json(what):
@@ -165,17 +189,7 @@ def focused_clients():
     None when unknown."""
     try:
         if not os.environ.get('WAYLAND_DISPLAY'):
-            listing = subprocess.check_output(['xprop', '-root', '_NET_ACTIVE_WINDOW'], timeout=1,
-                                              text=True, env={**os.environ, 'LC_ALL': 'C'})
-            match = re.search(r'window id # (0x[0-9a-fA-F]+)', listing)
-            if not match:
-                return None
-            if int(match[1], 16) == 0:
-                return set()
-            owner = subprocess.check_output(['xprop', '-id', match[1], '_NET_WM_PID'], timeout=1,
-                                            text=True, env={**os.environ, 'LC_ALL': 'C'})
-            pid = re.search(r'= ([1-9][0-9]*)$', owner.strip())
-            return {int(pid[1])} if pid else None
+            return x11_clients(focused=True)
         if not os.environ.get('HYPRLAND_INSTANCE_SIGNATURE'):
             return None
         window = hyprctl_json('activewindow')
@@ -192,7 +206,7 @@ def visible_clients():
     monitor (special workspaces too) or pinned. None when unknown."""
     try:
         if not os.environ.get('WAYLAND_DISPLAY'):
-            return x11_clients()  # Unmapped X windows are on other desktops.
+            return x11_clients()
         if not os.environ.get('HYPRLAND_INSTANCE_SIGNATURE'):
             return None
         monitors, rows = hyprctl_json('monitors'), hyprctl_json('clients')

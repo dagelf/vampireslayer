@@ -21,7 +21,7 @@ from pathlib import Path
 root=Path(__file__).parent
 mode=sys.argv[1]
 if mode=='observe':
- print(json.dumps({'mode':'watching','activeState':'active','iconStyle':'crescent-bat','gamingSeconds':0,'idleMinutes':7}),flush=True)
+ print(json.dumps({'mode':'watching','activeState':'active','iconStyle':'crescent-bat','protect':'focused','gamingSeconds':0,'idleMinutes':7}),flush=True)
  with os.fdopen(os.open(root/'events',os.O_RDWR),'r') as events:
   for line in events: print(line.strip(),flush=True)
 else:
@@ -53,6 +53,7 @@ ShellRoot {
    if (!service.initialized || service.busy) return;
    if (root.step === 0) {
     root.check(service.mode === "watching","initial mode");
+    root.check(service.protect === "focused" && widget.operation.includes("focused app"), "focused tooltip");
     root.check(service.idleMinutes === 7 && service.gamingSeconds === 0, "service supplies both timers");
     root.check(defaultIcon.iconStyle === "banner" && !defaultIcon.colorful,"default icon uses monochrome banner symbols");
     root.check(defaultIcon.poses.watching.length === 16,"default sprites loaded");

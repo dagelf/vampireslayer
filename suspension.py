@@ -74,9 +74,7 @@ class Journal:
         self.hide_not_responding = None  # Resume-only transitions have no policy.
 
     def save(self):
-        with tempfile.NamedTemporaryFile(mode='w', dir=self.path.parent, delete=False) as file:
-            json.dump({'boot': self.boot, 'records': self.records}, file)
-        os.replace(file.name, self.path)
+        save_json(self.path, {'boot': self.boot, 'records': self.records})
         self.dirty = False
 
     def commit(self):
@@ -148,9 +146,7 @@ class Journal:
         status = {'activity': 'paused' if total else self.activity,
                   'pausedApps': sorted(counts), 'pausedProcesses': total}
         try:
-            with tempfile.NamedTemporaryFile(mode='w', dir=self.path.parent, delete=False) as file:
-                json.dump(status, file)
-            os.replace(file.name, self.path.with_name('activity.json'))
+            save_json(self.path.with_name('activity.json'), status)
         except OSError as error:
             print(f'Could not update bar status: {error}', flush=True)
 
@@ -215,10 +211,15 @@ def set_anr_dialog(enabled):
             or hyprctl('keyword', ANR, value) == 'ok')
 
 
-def save_dialog(path, record):
+def save_json(path, record):
     with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as file:
-        json.dump(record, file)
-    os.replace(file.name, path)
+        try:
+            json.dump(record, file)
+            file.flush()
+            os.replace(file.name, path)
+        except BaseException:
+            Path(file.name).unlink(missing_ok=True)
+            raise
 
 
 def read_dialog(path):
@@ -311,7 +312,7 @@ def quiet_not_responding(directory, paused, hide, delay):
             enabled = anr_dialog()
             if enabled is None:
                 return
-            save_dialog(saved, {'enabled': enabled, 'instance': instance, 'delay': delay})
+            save_json(saved, {'enabled': enabled, 'instance': instance, 'delay': delay})
             if enabled:
                 set_anr_dialog(False)
         elif 'restore_at' in record or (hide and record.get('delay') != delay):
@@ -319,7 +320,7 @@ def quiet_not_responding(directory, paused, hide, delay):
             record.pop('scheduled', None)
             if hide:
                 record['delay'] = delay
-            save_dialog(saved, record)
+            save_json(saved, record)
         return
     if record is None:
         return
@@ -330,14 +331,14 @@ def quiet_not_responding(directory, paused, hide, delay):
     now = time.monotonic()
     if 'restore_at' not in record:
         record['restore_at'] = now + record.get('delay', Policy.restore_dialog_seconds)
-        save_dialog(saved, record)
+        save_json(saved, record)
     if record['restore_at'] <= now:
         restore_dialog(saved, record)
     elif not record.get('scheduled') and schedule_restore(directory, record['restore_at']):
         # An independent systemd timer survives watcher restarts. A local
         # fallback needs rearming if the watcher dies during the grace period.
         record['scheduled'] = True
-        save_dialog(saved, record)
+        save_json(saved, record)
 
 
 @contextmanager

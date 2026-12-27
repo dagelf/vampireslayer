@@ -217,7 +217,7 @@ class WaylandStateTests(IsolatedTest):
         ipc.chmod(0o700)
         config = path / 'policy.toml'
         config.write_text('suspend=["vs-idle-fixture","vs-other-fixture"]\ndetect_electron=false\n'
-                          'protect_media=[]\nidle_minutes=7\nrespect_inhibitors=true\n')
+                          'protect="none"\nprotect_media=[]\nidle_minutes=7\nrespect_inhibitors=true\n')
         env = dict(os.environ, WAYLAND_DISPLAY='wayland-test', XDG_RUNTIME_DIR=directory,
                    PATH=directory + os.pathsep + os.environ['PATH'])
         env.pop('HYPRLAND_INSTANCE_SIGNATURE', None)
@@ -275,7 +275,7 @@ class WaylandStateTests(IsolatedTest):
         ipc.write_text('#!/bin/sh\necho >> "$XDG_RUNTIME_DIR/calls"\nexit 1\n')
         ipc.chmod(0o700)
         config = path / 'policy.toml'
-        config.write_text('suspend=["vs-idle-fixture"]\ndetect_electron=false\nprotect_media=[]\n')
+        config.write_text('suspend=["vs-idle-fixture"]\ndetect_electron=false\nprotect="none"\nprotect_media=[]\n')
         env = dict(os.environ, WAYLAND_DISPLAY='wayland-test', XDG_RUNTIME_DIR=directory,
                    PATH=directory + os.pathsep + os.environ['PATH'])
         child = subprocess.Popen(['vs-idle-fixture', '-c', 'import signal; signal.pause()'],
@@ -306,7 +306,9 @@ class WaylandStateTests(IsolatedTest):
                 proc = vs_processes.process_snapshot()[process.pid]
                 self.assertEqual(proc.display, '')
                 self.assertEqual(proc.scope, vs_processes.wayland_scope(env))
-                engine.app_signal('SIGSTOP', proc.scope, set())
+                policy = vs_policy.load_policy()
+                policy.protect = 'none'
+                engine.app_signal('SIGSTOP', proc.scope, set(), policy)
                 self.assert_state([process.pid], True)
                 engine.app_signal('SIGCONT', proc.scope)
                 self.assert_state([process.pid], False)
@@ -349,7 +351,7 @@ class WaylandStateTests(IsolatedTest):
         sent = []
         with mock.patch.object(vs_watch.subprocess, 'Popen') as popen:
             popen.return_value.stdout.closed = False
-            session = vs_watch.WaylandSession('wayland:/tmp/test', (1, 1), 1, set(),
+            session = vs_watch.WaylandSession('wayland:/tmp/test', (1, 1), 1,
                                          lambda name, *_: sent.append(name))
             session.feed(b'act')
             self.assertFalse(session.ready)

@@ -6,14 +6,16 @@ import time
 from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass, field
+from functools import partial
 
 from app_freezer import UnsafeScope, inspect_scope
 from desktop import (
+    focused_clients,
     inhibitor_apps,
     inhibitor_matches,
     omarchy_idle_status,
-    focused_clients,
     visible_clients,
+    x11_clients,
 )
 from suspension import transition
 from vs_policy import Policy, load_policy
@@ -31,10 +33,11 @@ from vs_processes import (
 class View:
     """What is on screen, for one decision. Gaming keeps hidden_since
     between decisions and reads next_deadline afterwards."""
-    def __init__(self, gaming=False, visible=None, delay=0, source=visible_clients, reason='on screen'):
+    def __init__(self, gaming=False, visible=None, delay=0, source=None, reason='on screen'):
         self.gaming, self.visible, self.delay = gaming, visible, delay
         # source() re-reads the protected PIDs; reason names them in the log.
-        self.source, self.reason = source, reason
+        self.source, self.reason = source or visible_clients, reason
+        self.last = None
         self.hidden_since = {}
         self.now = time.monotonic()
         self.next_deadline = None
@@ -95,13 +98,13 @@ def exemption(root, members, policy, playing, view=None, vetoes=None):
         return 'ignored'
     if gaming and matches(policy.gaming_ignore, names):
         return 'in gaming_ignore'
-    if view is not None and view.visible is not None:
+    if view is not None:
+        if view.visible is None:
+            return 'window list unknown'
         if any(p.pid in view.visible for p in members):
             if gaming:
                 view.hidden_since.pop((root.pid, root.started), None)
             return view.reason
-    elif gaming or policy.protect != 'none':
-        return 'window list unknown'
     if any(p.pid == os.getpid() for p in members):
         return 'controller'
     if gaming:
@@ -125,6 +128,7 @@ class Family:
     root: Process
     members: list[Process]
     reason: str | None
+    source: str
     keys: set = field(default_factory=set)
 
     @property
@@ -136,26 +140,50 @@ class Family:
 class Decision:
     policy: Policy
     playing: set | None
-    view: View | None
+    gaming_view: View | None
     vetoes: list[str] | str | None
     worker_watch: Callable | None = None
+    views: dict = field(default_factory=dict)
+
+    def view_for(self, display):
+        if self.gaming_view is not None or self.policy.protect == 'none':
+            return self.gaming_view
+        if display not in self.views:
+            focused = self.policy.protect == 'focused'
+            source = focused_clients if focused else visible_clients
+            if not own_display(display):
+                source = partial(x11_clients, focused, display)
+            self.views[display] = View(visible=source(), source=source,
+                                       reason='focused' if focused else 'on screen')
+        return self.views[display]
 
     def evaluate(self, root, members):
         if self.vetoes == KEEP_ALL:
             return 'Stay Awake or inhibitor status unavailable'
-        return exemption(root, members, self.policy, self.playing, self.view, self.vetoes)
+        return exemption(root, members, self.policy, self.playing, self.view_for(root.scope), self.vetoes)
 
-    def plan(self, display):
+    def refresh(self, view, display, plan, journal):
+        """A late fork can reveal a newly protected window in another family."""
+        previous, view.visible = view.visible, view.source()
+        if previous == view.visible:
+            return
+        if view.visible is None and view.gaming:
+            raise RuntimeError('Gaming cannot tell which windows are on screen')
+        view.last = None  # Reconcile the new screen at the next Gaming event.
+        for family in plan:
+            if family.reason or family.root.scope != display:
+                continue
+            family.reason = self.evaluate(family.root, family.members)
+            if family.reason:
+                journal.keep.difference_update(family.keys)
+                self.kept(family)
+
+    def plan(self, display=None):
         skipped = []
-        families = []
-        for root, members, source in app_families(process_snapshot(), self.policy, display, skipped):
-            if self.policy.debug:
-                print(f'Found {app_name(root)} (PID {root.pid}) via {source}, {len(members)} processes',
-                      flush=True)
-            families.append(Family(root, members, self.evaluate(root, members)))
-        for proc in skipped:
-            print(f'Kept {app_name(proc)} (PID {proc.pid}): unknown display', flush=True)
-        return families
+        candidates = app_families(process_snapshot(), self.policy, display, skipped)
+        families = [Family(root, members, self.evaluate(root, members), source)
+                    for root, members, source in candidates]
+        return families, skipped
 
     def kept(self, family):
         reason = family.reason
@@ -193,6 +221,7 @@ def apply_scope(family, scope, journal, interrupted):
         check_input(interrupted)
         key = journal.claim_scope(scope.path, family.root.scope, family.name,
                                   len(family.members), scope.inode)
+        family.keys.add(key or f'scope:{scope.path}:{scope.inode}')
         if not key:
             return
         try:
@@ -256,25 +285,24 @@ def descendants(children, root):
                 yield child
 
 
-def catch_up(journal, families, decision, interrupted):
-    """Recheck only changed families. Never signal an unexamined child."""
+def catch_up(journal, plan, batches, decision, interrupted):
+    """Recheck new children and any family affected by a window change."""
     for attempt in range(3):
-        if not families:
-            return
+        families = [family for family, _ in batches]
         check_input(interrupted)
         snapshot = process_snapshot()
         children = {}
         for proc in snapshot.values():
             children.setdefault(proc.ppid, []).append(proc)
         batches = []
-        refreshed = False
+        refreshed = set()
         for family in families:
             root = snapshot.get(family.root.pid)
             if (root is None or root.started != family.root.started
                     or (root.scope and root.scope != family.root.scope)):
                 journal.keep.difference_update(family.keys)
                 continue
-            if not family.keys:
+            if not family.keys or family.reason:
                 continue  # Could not pin the root.
             if not root.scope:
                 root.socket_display = family.root.socket_display
@@ -283,15 +311,12 @@ def catch_up(journal, families, decision, interrupted):
             late = [p for p in members if (p.pid, p.started) not in known]
             if not late:
                 continue
-            if decision.view is not None and not refreshed:
-                decision.view.visible = decision.view.source()
-                if decision.view.visible is None:
-                    if decision.view.gaming:
-                        raise RuntimeError('Gaming cannot tell which windows are on screen')
-                    journal.keep.clear()
-                    print('Window list unknown, keeping apps running', flush=True)
-                    return
-                refreshed = True
+            view = decision.view_for(root.scope)
+            if view is not None and view not in refreshed:
+                decision.refresh(view, root.scope, plan, journal)
+                refreshed.add(view)
+                if family.reason:
+                    continue
             family.members = members
             family.reason = decision.evaluate(root, members)
             if not family.reason and attempt == 2:
@@ -304,13 +329,15 @@ def catch_up(journal, families, decision, interrupted):
         if not batches:
             return
         signal_batch(journal, batches, interrupted)
-        families = [family for family, _ in batches]
 
 
 def apply_plan(journal, families, decision, interrupted):
     batches = []
     for family in families:
         check_input(interrupted)
+        if decision.policy.debug:
+            print(f'Found {family.name} (PID {family.root.pid}) via {family.source}, '
+                  f'{len(family.members)} processes', flush=True)
         if family.reason:
             decision.kept(family)
             continue
@@ -326,17 +353,8 @@ def apply_plan(journal, families, decision, interrupted):
             decision.kept(family)
     if batches:
         signal_batch(journal, batches, interrupted)
-        catch_up(journal, [family for family, _ in batches], decision, interrupted)
+        catch_up(journal, families, batches, decision, interrupted)
     check_input(interrupted)
-
-
-def protected_view(policy, own):
-    """What Watching keeps running; unknown off this desktop's display."""
-    if policy.protect == 'focused':
-        source, reason = focused_clients, 'focused'
-    else:
-        source, reason = visible_clients, 'on screen'
-    return View(visible=source() if own else None, source=source, reason=reason)
 
 
 def app_signal(name, display=None, playing=None, policy=None, worker_watch=None, view=None,
@@ -350,12 +368,11 @@ def app_signal(name, display=None, playing=None, policy=None, worker_watch=None,
         journal.activity = 'gaming' if view and view.gaming else 'idle'
         journal.hide_not_responding = policy.hide_not_responding
         journal.restore_dialog_seconds = policy.restore_dialog_seconds
-        if view is None and policy.protect != 'none':
-            view = protected_view(policy, own_display(display))
         decision = Decision(policy, playing, view, inhibitor_vetoes(policy), worker_watch)
         try:
-            families = decision.plan(display)
-            check_input(interrupted)
+            families, skipped = decision.plan(display)
+            for proc in skipped:
+                print(f'Kept {app_name(proc)} (PID {proc.pid}): unknown display', flush=True)
             apply_plan(journal, families, decision, interrupted)
         except Cancelled:
             journal.keep.clear()

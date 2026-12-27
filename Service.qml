@@ -13,7 +13,7 @@ Item {
     property int idleMinutes: 0
     property int gamingSeconds: 0
     property var gamingIgnore: []
-    property string protect: "none"
+    property string protect: "focused"
     property string activity: "active"
     property var pausedApps: []
     property int pausedProcesses: 0
@@ -53,7 +53,8 @@ Item {
             if (typeof state.idleMinutes === "number") idleMinutes = state.idleMinutes;
             if (typeof state.gamingSeconds === "number") gamingSeconds = state.gamingSeconds;
             gamingIgnore = Array.isArray(state.gamingIgnore) ? state.gamingIgnore : [];
-            protect = ["none", "focused", "visible"].indexOf(state.protect) >= 0 ? state.protect : "none";
+            protect = ["none", "focused", "visible"].includes(state.protect) ? state.protect
+                : typeof state.protectVisible === "boolean" ? (state.protectVisible ? "visible" : "none") : "focused";
             activity = state.activity || "active";
             pausedApps = Array.isArray(state.pausedApps) ? state.pausedApps : [];
             pausedProcesses = state.pausedProcesses || 0;
@@ -76,7 +77,7 @@ Item {
         command: ["/usr/bin/python3", root.controller, "observe"]
         running: true
         stdout: SplitParser { onRead: function(line) { root.acceptStatus(line); } }
-        stderr: SplitParser { onRead: function(line) { root.error = line; } }
+        stderr: SplitParser { onRead: function(line) { console.warn("Vampire Slayer:", line); } }
         onExited: {
             root.initialized = false;
             root.error = "Service status unavailable. Retrying.";
@@ -108,7 +109,17 @@ Item {
         function watching(): string { return root.setMode("watching"); }
         function suspended(): string { return root.setMode("suspended"); }
         function edit(): void { root.editConfig(); }
-        function status(): string { return JSON.stringify({mode: root.mode, activity: root.activity, pausedApps: root.pausedApps, pausedProcesses: root.pausedProcesses, protectMedia: root.protectMedia, ignore: root.ignore, iconStyle: root.iconStyle, activeState: root.activeState, idleMinutes: root.idleMinutes, gamingSeconds: root.gamingSeconds, gamingIgnore: root.gamingIgnore, protect: root.protect, respectInhibitors: root.respectInhibitors, busy: root.busy, error: root.error}); }
+        function status(): string {
+            return JSON.stringify({
+                mode: root.mode, activity: root.activity, pausedApps: root.pausedApps,
+                pausedProcesses: root.pausedProcesses, protectMedia: root.protectMedia,
+                ignore: root.ignore, iconStyle: root.iconStyle, activeState: root.activeState,
+                idleMinutes: root.idleMinutes, gamingSeconds: root.gamingSeconds,
+                gamingIgnore: root.gamingIgnore, protect: root.protect,
+                protectVisible: root.protect === "visible", respectInhibitors: root.respectInhibitors,
+                busy: root.busy, error: root.error
+            });
+        }
     }
     Component.onDestruction: Quickshell.execDetached(["systemctl", "--user", "stop", "vampireslayer.service"])
 }

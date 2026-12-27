@@ -11,10 +11,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-from vs_engine import KEEP_ALL, View, app_signal, exemption, inhibitor_vetoes, protected_view
+from vs_engine import KEEP_ALL, Decision, View, app_signal, inhibitor_vetoes
 from vs_media import media_snapshot, media_watch
 from vs_policy import CONFIG, PolicyWatch, effective_path, load_policy, user_config
-from vs_processes import app_families, own_display, process_snapshot
 from vs_watch import gaming_apply, gaming_display, gaming_watch, watch
 
 SERVICE = 'background-suspend.service'
@@ -78,9 +77,9 @@ def main():
                 # Returning a new policy tears down the old helpers in finally,
                 # releasing their stops before we re-arm with the new options.
                 if args.action == 'gaming-run':
-                    policy = gaming_watch(policy, args.omarchy, config)
+                    policy = gaming_watch(policy, config)
                 else:
-                    policy = watch(policy.idle_minutes * 60, policy, args.omarchy, config)
+                    policy = watch(policy.idle_minutes * 60, policy, config)
         return 0
 
     try:
@@ -97,18 +96,15 @@ def main():
         print('Keep-awake requests: ' + ('overridden' if vetoes is None else
               'Stay Awake or unknown state keeps every app running' if vetoes == KEEP_ALL else
               'respected' + (f' ({", ".join(vetoes)})' if vetoes else '')))
-        view = protected_view(policy, True) if policy.protect != 'none' else None
-        if view is not None and view.visible is None:
-            print('Protected windows: unknown, keeping apps running')
+        decision = Decision(policy, playing, None, vetoes)
         print('Playback protection: ' + (', '.join(policy.protect_media) or 'off'))
         print('Protect: ' + policy.protect)
         print('PID\tDISPLAY\tAPP\tPROCESSES\tIDLE DECISION')
-        skipped = []
-        for root, members, source in app_families(process_snapshot(), policy, skipped=skipped):
-            reason = 'Stay Awake' if vetoes == KEEP_ALL else exemption(
-                root, members, policy, playing, view if own_display(root.scope) else None, vetoes)
-            print(f'{root.pid}\t{root.scope}\t{Path(root.exe).name}\t{len(members)}\t'
-                  f'{"keep: " + reason if reason else "suspend"} ({source})')
+        families, skipped = decision.plan()
+        for family in families:
+            root = family.root
+            action = 'keep: ' + family.reason if family.reason else 'suspend'
+            print(f'{root.pid}\t{root.scope}\t{family.name}\t{len(family.members)}\t{action} ({family.source})')
         for proc in skipped:
             print(f'{proc.pid}\t?\t{Path(proc.exe).name}\t-\tkeep: unknown display')
         return 0

@@ -61,6 +61,7 @@ signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
 with tempfile.TemporaryDirectory() as directory:
     vs_watch.XSOCKETS = Path(directory)
     policy = vs_policy.load_policy()
+    policy.protect = 'none'
     policy.worker_exceptions = os.environ.get('TEST_WORKERS') == '1'
     policy.protect_media = [] if os.environ.get('TEST_NO_MEDIA') == '1' else ['*']
     vs_watch.watch(.1, policy)
@@ -213,12 +214,13 @@ signal.pause()
                 self.fail(f'Expected stopped={stopped}, got {states}')
             time.sleep(.01)
 
-    def test_visible_playback_default_selective_and_wildcard(self):
+    def test_no_window_check_playback_default_selective_and_wildcard(self):
         from suspension import runtime_dir
         display = f':playback-{os.getpid()}'
         firefox = self.browser(display)
         chrome = self.browser(display, 'chrome')
         policy = vs_policy.load_policy()
+        policy.protect = 'none'
         playing = {firefox[1], chrome[0]}
         status = runtime_dir() / 'activity.json'
         log = io.StringIO()
@@ -252,6 +254,7 @@ signal.pause()
 
     def test_only_playing_family_is_exempt_on_shared_display(self):
         policy = vs_policy.load_policy()
+        policy.protect = 'none'
         policy.protect_media = ['firefox*']
         display = f':test-{os.getpid()}'
         playing = self.browser(display)
@@ -275,6 +278,7 @@ signal.pause()
         brave = self.browser(display, 'brave-browser')
         server = self.browser(display, 'node')
         policy = vs_policy.load_policy()
+        policy.protect = 'none'
         policy.protect_media = ['chromium']
         policy.ignore = ['opera']
         engine.app_signal('SIGSTOP', display, {chrome[1]}, policy)
@@ -309,7 +313,7 @@ class PolicyTests(IsolatedTest):
         self.assertFalse(policy.worker_exceptions)
         self.assertFalse(policy.needs_media)
         self.assertEqual(policy.idle_minutes, 1)
-        self.assertEqual(policy.protect, 'none')
+        self.assertEqual(policy.protect, 'focused')
         self.assertFalse(policy.respect_inhibitors)
         self.assertEqual((policy.ignore, policy.gaming_ignore, policy.protect_media), ([], [], []))
 
@@ -364,6 +368,18 @@ class PolicyTests(IsolatedTest):
         for value in ('[true]', '[-1]', '{}', '["123"]'):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 vs_media.parse_media(value)
+
+    def test_media_batches_use_latest_and_protect_during_partial_updates(self):
+        read, write = os.pipe()
+        self.addCleanup(os.close, read)
+        self.addCleanup(os.close, write)
+        os.write(write, b'[]\n[14]\n')
+        self.assertEqual(vs_media.read_media(read, b''), (b'', {14}))
+        os.write(write, b'[]\n[1')
+        buffer, playing = vs_media.read_media(read, b'')
+        self.assertIsNone(playing)
+        os.write(write, b'5]\n')
+        self.assertEqual(vs_media.read_media(read, buffer), (b'', {15}))
 
     def test_pin_rejects_reused_pid(self):
         proc = self.proc(10, 'chrome')

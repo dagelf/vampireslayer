@@ -3,9 +3,11 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 import uuid
 from pathlib import Path
@@ -43,21 +45,21 @@ class PluginTests(IsolatedTest):
         from test_background_suspend import app
         with tempfile.TemporaryDirectory() as directory, \
              mock.patch.dict(os.environ, {'XDG_CONFIG_HOME': directory}):
-            self.assertEqual(service.icon_style(), 'banner')
+            self.assertEqual(service.settings()['iconStyle'], 'banner')
             path = service.user_config()
             path.parent.mkdir(parents=True)
             path.write_text('ignore = []\n')  # Missing icon setting uses the default.
-            self.assertEqual(service.icon_style(), 'banner')
+            self.assertEqual(service.settings()['iconStyle'], 'banner')
             self.assertEqual(app.load_policy(path).icon_style, 'banner')
             for style in service.ICON_STYLES:
                 path.write_text(f'icon_style = "{style}"\n')
-                self.assertEqual(service.icon_style(), style)
+                self.assertEqual(service.settings()['iconStyle'], style)
                 self.assertEqual(app.load_policy(path).icon_style, style)
             for invalid in ('icon_style = "typo"', 'icon_style = []', 'icon_style = "unfinished'):
                 path.write_text(invalid)
-                self.assertEqual(service.icon_style(), 'banner')
+                self.assertEqual(service.settings()['iconStyle'], 'banner')
             path.write_text('icon_style = "fanged-skull"\n')
-            self.assertEqual(service.icon_style(), 'fanged-skull')
+            self.assertEqual(service.settings()['iconStyle'], 'fanged-skull')
 
     def test_policy_defaults_and_explicit_zero_reach_widget(self):
         from vs_policy import Policy, load_policy
@@ -72,6 +74,25 @@ class PluginTests(IsolatedTest):
         path.write_text('gaming_seconds = 0')
         self.assertEqual(service.settings()['gamingSeconds'], 0)
         self.assertEqual(load_policy(path).suspend, [])
+
+    def test_readme_examples_and_commented_default(self):
+        bundled = service.CONFIG.read_text()
+        defaults = tomllib.loads(bundled)
+        self.assertNotIn('protect', defaults)
+        self.assertNotIn('protect_visible', defaults)
+        self.assertIn('# protect = "focused"', bundled)
+        self.assertEqual(service.load_policy().protect, 'focused')
+        examples = re.findall(r'```toml\n(.*?)```', (ROOT / 'README.md').read_text(), re.DOTALL)
+        self.assertTrue(examples)
+        path = service.user_config()
+        path.parent.mkdir(parents=True)
+        for example in examples:
+            for line in [example, *re.findall(r'^# (.+)$', example, re.MULTILINE)]:
+                with self.subTest(example=line):
+                    changes = tomllib.loads(line)
+                    self.assertTrue(changes.keys() <= defaults.keys() | {'protect', 'protect_visible'})
+                    path.write_text(line)
+                    service.load_policy(path)
 
     def test_manifest_and_opening(self):
         manifest = json.loads((ROOT / 'manifest.json').read_text())
@@ -126,7 +147,7 @@ class PluginTests(IsolatedTest):
                 with mock.patch.object(sys, 'argv', ['background-suspend', 'list', *options]), \
                      mock.patch.object(app, 'user_config', return_value=user), \
                      mock.patch.object(app, 'load_policy', wraps=app.load_policy) as load, \
-                     mock.patch.object(app, 'process_snapshot', return_value={}):
+                     mock.patch('vs_engine.process_snapshot', return_value={}):
                     self.assertEqual(app.main(), 0)
                     load.assert_called_once_with(expected)
 

@@ -39,7 +39,7 @@ class Policy:
     icon_style: str = 'banner'
     idle_minutes: int = 1
     # Watching keeps these apps running: none, focused or visible.
-    protect: str = 'none'
+    protect: str = 'focused'
     # Gaming pauses apps hidden this long, except these, even while you play.
     gaming_seconds: int = 30
     gaming_ignore: list = field(default_factory=list)
@@ -67,13 +67,10 @@ def load_policy(path=CONFIG):
         raise ValueError('Replace suspend_media with protect_media. Use [] to pause even during '
                          'playback or ["*"] to keep every playing app running.')
     if 'protect_visible' in data:
-        # Before 1.6.0 a bool; protect also offers the focused app alone.
-        if 'protect' in data:
-            raise ValueError('Remove protect_visible; protect replaces it')
+        # An explicit boolean always wins, including false.
         if type(data['protect_visible']) is not bool:
             raise ValueError('protect_visible must be true or false')
         data['protect'] = 'visible' if data.pop('protect_visible') else 'none'
-        print(f'protect_visible is obsolete; using protect = "{data["protect"]}"', file=sys.stderr)
     if 'gaming' in data:
         # Before 1.4.0 Gaming paused only listed apps; it now pauses all but gaming_ignore.
         print('Ignoring obsolete setting "gaming"; see gaming_ignore', file=sys.stderr)
@@ -82,8 +79,6 @@ def load_policy(path=CONFIG):
     if data.keys() - allowed:
         raise ValueError(f'Unknown config keys: {sorted(data.keys() - allowed)}')
     for key in ('suspend', 'ignore', 'protect_media', 'background_workers', 'gaming_ignore'):
-        if key not in data and key == 'gaming_ignore':
-            continue  # Keep the default.
         value = data.get(key, [])
         if not isinstance(value, list) or any(not isinstance(p, str) or not p.strip() for p in value):
             raise ValueError(f'{key} must be a list of nonempty glob patterns')
@@ -96,15 +91,10 @@ def load_policy(path=CONFIG):
         raise ValueError('protect must be "none", "focused" or "visible"')
     if 'icon_style' in data and not isinstance(data['icon_style'], str):
         raise ValueError('icon_style must be a string')
-    minutes = data.get('idle_minutes', Policy.idle_minutes)
-    if type(minutes) is not int or not 1 <= minutes <= 71582:
-        raise ValueError('idle_minutes must be an integer between 1 and 71582')
-    seconds = data.get('gaming_seconds', Policy.gaming_seconds)
-    if type(seconds) is not int or not 0 <= seconds <= 86400:
-        raise ValueError('gaming_seconds must be an integer between 0 and 86400')
-    delay = data.get('restore_dialog_seconds', Policy.restore_dialog_seconds)
-    if type(delay) is not int or not 0 <= delay <= 3600:
-        raise ValueError('restore_dialog_seconds must be an integer between 0 and 3600')
+    for key, low, high in (('idle_minutes', 1, 71582), ('gaming_seconds', 0, 86400),
+                           ('restore_dialog_seconds', 0, 3600)):
+        if key in data and (type(data[key]) is not int or not low <= data[key] <= high):
+            raise ValueError(f'{key} must be an integer between {low} and {high}')
     return Policy(**data)
 
 

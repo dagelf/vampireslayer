@@ -1,16 +1,28 @@
 # Validation
 
-## 1.6.0 — protect replaces protect_visible (2026-12-27)
+## 1.6.0 — focused by default (2026-12-27)
 
-- The Python suite ran 121 tests with 4 skips and no failures using
-  `/usr/bin/python3`. New tests cover `protect = "focused"` (the focused app
-  keeps running, another shown app pauses, an unknown focus keeps the display
-  running), the Hyprland and X11 focus queries, and reading the old
-  `protect_visible` key.
-- On Omarchy 4.6.1 with Hyprland 0.57.2, `focused_clients()` returned the
-  focused terminal's PID, and `list` showed Chrome and Firefox as `suspend`
-  with `"focused"` and as `keep: on screen` with `"visible"` while both had
-  windows on the shown scratchpad.
+- The Python suite ran 127 tests with four skips and no failures. Private
+  bus wrappers ran three skipped cases separately. The fourth requires live systemd.
+- The release suite covers the commented default, both values and both key
+  orders for `protect_visible`, live reload, widget status, README examples,
+  multi-display previews, focus changes during a late fork, malformed window
+  information and partial playback updates.
+- A private Xvfb server exposed two windows with PIDs from disposable child
+  processes. The CLI preview matched the observed process states for focus on
+  either family, no focus, missing focus information and both boolean overrides.
+  Missing focus information released existing stops.
+- Firefox and Chromium previews passed on private Xvfb and headless Mutter.
+  These discovery checks used `protect = "none"` because those fixtures
+  cannot supply focus. Both Chromium previews used socket evidence.
+- [PR #4](https://github.com/dagelf/vampireslayer/pull/4) reports a live
+  Omarchy 4.6.1 and Hyprland 0.57.2 check. A focused terminal left Chrome
+  and Firefox eligible with `"focused"`. Both were protected on the shown
+  scratchpad with `"visible"`.
+- Ruff, ShellCheck and QML syntax checks passed. Local Qt 6 lint lacked
+  Quickshell and Omarchy imports. A live widget and Hyprland session were
+  unavailable here. The optional systemd test could not connect to the user
+  bus. No live user applications were paused.
 
 ## 1.5.0 — safer suspension and delayed dialog restoration (2026-12-27)
 

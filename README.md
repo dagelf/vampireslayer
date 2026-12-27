@@ -15,49 +15,24 @@ suspends idle Chrome, Chromium, Firefox, Opera, Brave, and Electron app families
 then resumes them when you return to the keyboard or mouse. Your tabs and windows
 stay open; unnecessary background CPU work stops while the apps are suspended.
 
-**After one minute without input, Watching pauses every eligible app, including
-visible browsers and apps playing music or video.** Keyboard or mouse input
-resumes them. This can interrupt calls, downloads and builds. Set explicit
-exceptions for anything that must stay running.
+**New in 1.6.0** — After one minute without input, Watching keeps the
+focused app running and pauses other eligible browser and Electron families.
+Input resumes them immediately. Background calls, downloads, music and builds
+can pause. Add essential apps to `ignore`.
 
-**New in 1.6.0** — `protect` replaces `protect_visible`. Set it to
-`"focused"` to keep only the app you were using running in Watching, or
-`"visible"` to keep every app on screen running. `protect_visible` still
-works, with a notice.
+**Upgrading** — Existing `protect_visible` values take precedence over
+`protect`. Comment out the old key to use the new focused default.
+On desktops without focus information, set `protect = "none"` to allow
+idle suspension. See [window protection](#window-protection).
 
-**New in 1.5.0** — Hyprland's “not responding” dialog stays hidden for
-10 seconds after the last app resumes. Gaming discovers apps launched on
-hidden workspaces. Scope membership and newly discovered children get
-additional checks before suspension.
+Replace any old `suspend_media` key before starting the watcher. Use
+`protect_media = []` for no playback exemption or `protect_media = ["*"]`
+to keep every playing family running. The old list specified apps to pause,
+so copying it would reverse the intent.
 
-Vampire Slayer keeps the configured browser and Electron targets.
-Session processes, the controller and families that cannot safely be assigned
-to one display are excluded. Gaming still pauses only off-screen apps.
-All optional exemptions start empty or disabled. Save your TOML to reload it.
-
-**Migrating an existing policy** — Replace the old `suspend_media` key before
-starting the updated watcher. Use `protect_media = []` for the new default or
-`protect_media = ["*"]` to preserve the old blanket playback exemption.
-For selective protection, name the apps to keep playing. The old list named
-the apps to pause, so copying it would reverse the intent. The old key causes
-a validation error. Check existing values of `idle_minutes`, `protect`
-and `gaming_ignore` too. 1.6.0 replaces `protect_visible = true` with
-`protect = "visible"` and reads the old key with a notice. Explicit values override the new defaults.
-
-**What changed in 1.3.2:** Hyprland's "not responding" dialog no longer pops
-up for paused apps (`hide_not_responding`), and the tooltip is shorter.
-
-**What changed in 1.3.1:** works with Omarchy 4.x's `idle` IPC target, app
-keep-awake requests are overridden by default (`respect_inhibitors`), no
-two-second rechecks in Watching or Gaming, and password managers are no longer
-exempt unless you list them in `ignore`.
-
-**Upgrading to 1.3.0 or later?** Stop the old watcher and resume its apps **before**
-replacing its files. Older versions did not record stops. The new recovery
-command can only release stops recorded by this version. Existing personal
-TOML files are preserved.
-See the [review](https://github.com/dagelf/vampireslayer/blob/master/docs/OMARCHY-REVIEW.md)
-and [verification report](https://github.com/dagelf/vampireslayer/blob/master/docs/VALIDATION.md).
+Before upgrading from a version older than 1.3.0, stop the old watcher and
+resume its apps. Recovery can only release recorded stops. See the
+[verification report](https://github.com/dagelf/vampireslayer/blob/master/docs/VALIDATION.md).
 
 ## One vampire, three modes
 
@@ -67,42 +42,49 @@ Hover for the current state, what it does, and the next action.
 
 | Mode | What happens |
 | --- | --- |
-| **Slayer watching** | Pause eligible apps after 1 minute without keyboard or mouse input. Input resumes them. |
+| **Slayer watching** | By default, pause eligible apps except the focused family after 1 minute without input. Input resumes them. |
 | **Gaming mode** | Pause eligible apps after 30 seconds off screen. Showing the app resumes it. Both ignore lists start empty. |
 | **Slayer suspended** | Resume the apps and turn automatic suspension off. The vampire stays in the bar, ready to wake up. |
 
-"On screen" means a window on a workspace that some monitor is showing,
-including a shown special workspace, or a pinned window. A window anywhere in
-an app's process family protects it in Gaming or with `protect = "visible"`. Windows behind a fullscreen
-game on the same workspace still count as on screen.
+### Window protection
 
-`protect` chooses what Watching keeps running while you are away:
+Watching checks windows when deciding which apps to pause. It does not track
+focus continuously. A window belonging to any member protects the whole family.
 
-| `protect` | Watching keeps running |
-|---|---|
-| `"none"` (default) | Nothing: every eligible app pauses. |
-| `"focused"` | The app owning the focused window, for example the video you left playing. |
-| `"visible"` | Every app with a window on screen, on any monitor. |
+| `protect` | Watching behavior |
+| --- | --- |
+| `"focused"` (default) | Keep the app that owns the focused window running. Other visible apps can pause. |
+| `"visible"` | Keep apps with windows on any shown workspace running, including covered and pinned windows. |
+| `"none"` | Skip window checks. Other exceptions such as `ignore` still apply. |
 
-If the window list cannot be read, `focused` and `visible` keep the whole
-display running.
+The bundled file leaves `# protect = "focused"` commented out. Uncomment it
+to change the value. **An explicit `protect_visible` always wins**, even
+if both keys appear in either order. `true` selects `"visible"` and `false`
+selects `"none"`. Remove or comment out that boolean to use `protect`.
 
-Gaming applies the same eligibility, `ignore`, media and keep-awake rules as
-Watching, plus `gaming_ignore`. Browsers are not special: a paused browser
-opens a link from another app only once you switch to it. Add any app you need
-in the background while playing (voice chat, a password agent, a launcher) to
-`gaming_ignore`. On Hyprland this requires `hyprctl` and the session's instance
-signature; standalone X11 Gaming requires `xprop` and a window manager exposing
-client PIDs. If Gaming cannot tell what is on screen, it pauses nothing and
-reports an error. Other Wayland compositors can still use Watching, with
-`protect = "none"`.
+Hyprland uses `hyprctl` and includes shown special workspaces in visibility.
+X11 uses `xprop` and the window manager's active window and client PIDs.
+For visibility it conservatively counts all managed windows, including
+minimized windows and those on other workspaces. A confirmed absence of
+focus protects no app. If the requested information is unavailable, Watching
+keeps that display running. **On other Wayland compositors or X11 without
+window-manager support, use `protect = "none"`** for input-based suspension.
+
+### Gaming
+
+Gaming always checks visibility independently of both Watching keys.
+It applies the same eligibility, `ignore`, media and keep-awake rules as
+Watching, plus `gaming_ignore`. A paused browser opens links only once it
+resumes. Add voice chat, password agents or launchers you need while playing
+to `gaming_ignore`. If Gaming cannot determine visibility, it releases its
+pauses and reports an error.
 
 Gaming rechecks when Hyprland reports a window opening, closing or
 moving, a workspace or monitor change, a special workspace toggling or a pin,
 when media playback changes, an exempt worker exits or settings change, and
-when the next hidden app's
-`gaming_seconds` run out. Nothing is polled. Outside Hyprland it decides on
-entry, on media changes, worker exits, settings changes and at those deadlines.
+when a hidden app reaches its deadline. Nothing is polled. X11 lacks that
+window event feed. It rechecks on entry, media changes, worker exits,
+settings changes and deadlines.
 
 Leaving Gaming resumes apps before entering the next mode. Returning to Watching
 starts a fresh idle interval. Suspended survives a new login.
@@ -200,7 +182,7 @@ Requires Omarchy Quattro's plugin system, systemd user services, Python 3.11+,
 client library. With `respect_inhibitors = true`, the plugin reads
 `omarchy-shell idle status` (falling back to the `omarchy.idle` target), which
 must report `stayAwake` and `appInhibitors`. Install `iproute2` for the
-`ss` socket lookup used by Chrome and Electron. X11/VNC watching additionally uses `xorg-xinput` and `coreutils`.
+`ss` socket lookup used by Chrome and Electron. X11/VNC watching additionally uses `xorg-xinput`, `xorg-xprop` and `coreutils`.
 Install the dependencies with your package manager.
 
 ```sh
@@ -248,7 +230,9 @@ mkdir -p ~/.config/vampireslayer
 cp -n ~/.config/omarchy/plugins/dagelf.vampireslayer/background-suspend.toml ~/.config/vampireslayer/
 ```
 
-Save `~/.config/vampireslayer/background-suspend.toml` to apply changes immediately.
+Edit the existing entries in that copy. **The user file replaces the bundled
+policy.** A file containing just the example lines below would lose the
+bundled `suspend` and `background_workers` lists. Save to apply immediately.
 Watching and Gaming use inotify for both ordinary saves and atomic replacement.
 An invalid edit leaves the previous policy in effect. Removing the personal
 file or moving it away restores the bundled defaults after a 250 ms grace
@@ -329,7 +313,9 @@ The normal log includes the idle threshold, paused names and process counts,
 totals, resumes and reasons for keeping apps running, even if nothing paused.
 Set `debug = true` for discovery details and changes in playing PIDs.
 The bar observes `activity.json` in the private runtime directory.
-The status IPC exposes `activity`, `pausedApps`, `pausedProcesses` and `protectMedia`.
+The status IPC exposes `activity`, `pausedApps`, `pausedProcesses`, `protectMedia`
+and the effective `protect` mode. The compatibility field `protectVisible`
+is true only for `"visible"`.
 
 ## Desktop detection
 
@@ -392,7 +378,9 @@ using `ss -xHn` and the process's file descriptors. Unknown or conflicting
 displays are skipped. Membership in a shared systemd slice alone never qualifies
 an app. Use `./background-suspend list` to check for `via socket` or
 `keep: unknown display`. This preview evaluates app eligibility independently
-of the current idle state. With `protect` set it marks those apps as `keep: on screen` or `keep: focused`.
+of the current idle state. Look for `keep: focused`, `keep: on screen` or
+`keep: window list unknown`. Running the preview from a terminal may give
+that terminal focus.
 
 ## Defaults and exceptions
 
@@ -404,7 +392,8 @@ Use [`background-suspend.toml`](background-suspend.toml) as the policy reference
 | `respect_inhibitors` | `false`: only input decides idle; app keep-awake requests and Stay Awake are overridden. `true`: see [Keep-awake requests](#keep-awake-requests-respect_inhibitors). |
 | `hide_not_responding` | `true`: Hyprland's "not responding" dialog is off while apps are paused, then restored. `false`: leave it alone. |
 | `restore_dialog_seconds` | 10 seconds after the last resume. Accepts 0 to 3600 whole seconds. |
-| `protect` | `"none"`. `"focused"` keeps the focused app running in Watching; `"visible"` keeps every app on screen running. Requires Hyprland or X11. If the window list is unknown, the whole display stays running. |
+| `protect` | `"focused"` by default. See [window protection](#window-protection) for `"visible"` and `"none"`. |
+| `protect_visible` | Unset. If present, overrides `protect` with `"visible"` for true or `"none"` for false. |
 | `gaming_seconds` | 30 by default (0 to 86400). Gaming pauses an app once none of its windows has been on screen this long. |
 | `gaming_ignore` | `[]`. Apps Gaming always leaves running, in addition to `ignore`. |
 | `debug` | `false`. Enable for extra discovery and media details. |
@@ -426,7 +415,7 @@ Use exactly one active line in the existing TOML. The wildcard needs quotes.
 ```toml
 protect_media = []
 # protect_media = ["*"]
-# protect_media = ["firefox*", "spotify"]
+# protect_media = ["firefox*", "chrome*"]
 ```
 
 An empty list disables playback protection and its monitor. Saving a nonempty
@@ -451,7 +440,7 @@ rules for browser service workers and worker threads inside renderers.
 
 ## Commands
 
-Requires Linux pidfds and Python 3.11+. X11 watching uses `xinput` and `stdbuf`;
+Requires Linux pidfds and Python 3.11+. X11 watching uses `xinput`, `xprop` and `stdbuf`.
 Wayland watching uses the compositor's existing `libwayland-client`. Media
 monitoring and the Mutter fallback use `python3-dbus` and `python3-gi`.
 Only the needed backend is started. No browser extension or remote-debugging port is required.
@@ -480,7 +469,9 @@ policy in the TOML file for systemd service runs.
 ## Standalone Arch installation
 
 The same tooling runs directly on Arch with X11/VNC or Wayland. Install the
-runtime dependencies, clone this repository, and enable the user service:
+runtime dependencies and clone the repository. On Wayland outside Hyprland,
+copy the bundled policy to your user config and set `protect = "none"`
+before enabling the service.
 
 ```sh
 sudo pacman -S --needed python python-dbus python-gobject iproute2

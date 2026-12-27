@@ -15,9 +15,8 @@ from pathlib import Path
 
 from desktop import omarchy_idle_status, visible_clients
 from vs_engine import View, app_signal
-from vs_helpers import stop_helper
-from vs_media import parse_media, start_media
-from vs_policy import load_policy
+from vs_helpers import lines_from, stop_helper
+from vs_media import read_media, start_media
 from vs_processes import pin, wayland_scope
 
 XSOCKETS = Path('/tmp/.X11-unix')
@@ -86,9 +85,9 @@ class Idle:
 
 class Session:
     """One X server connection owns one display's idle state."""
-    def __init__(self, display, identity, seconds, playing, send):
+    def __init__(self, display, identity, seconds, send):
         self.display, self.identity = display, identity
-        self.idle = Idle(seconds, lambda name: send(name, display, playing), label=f'Apps on {display}')
+        self.idle = Idle(seconds, lambda name: send(name, display), label=f'Apps on {display}')
         self.buffer, self.xtest, self.raw = b'', set(), False
         self.ready = False
         self.process = subprocess.Popen(
@@ -96,11 +95,7 @@ class Session:
             env={**os.environ, 'DISPLAY': display, 'LC_ALL': 'C'})
 
     def feed(self, data):
-        self.buffer += data
-        lines = self.buffer.split(b'\n')
-        self.buffer = lines.pop()
-        if len(self.buffer) > 65536:
-            raise ValueError('Oversized XInput event line')
+        self.buffer, lines = lines_from(self.buffer, data)
         active = False
         for raw in lines:
             line = raw.decode('utf-8', errors='replace').strip()
@@ -139,14 +134,14 @@ class CompositorIdle(Idle):
 
 
 class WaylandSession(Session):
-    def __init__(self, display, identity, seconds, playing, send, respect_inhibitors=False):
+    def __init__(self, display, identity, seconds, send, respect_inhibitors=False):
         self.display, self.identity = display, identity
         # After 'idle', the helper's next line can only be 'active': any
         # pending output means the user is back, so a pause in progress stops.
         def interrupted():
             stream = self.process.stdout
             return not stream.closed and bool(select.select([stream], [], [], 0)[0])
-        self.idle = CompositorIdle(seconds, lambda name: send(name, display, playing, interrupted),
+        self.idle = CompositorIdle(seconds, lambda name: send(name, display, interrupted),
                                    label=f'Apps on {display}')
         self.ready, self.buffer = False, b''
         self.process = subprocess.Popen(
@@ -155,11 +150,7 @@ class WaylandSession(Session):
              *(['inhibitors'] if respect_inhibitors else [])], stdout=subprocess.PIPE)
 
     def feed(self, data):
-        self.buffer += data
-        lines = self.buffer.split(b'\n')
-        self.buffer = lines.pop()
-        if len(self.buffer) > 64:
-            raise ValueError('Oversized Wayland idle event')
+        self.buffer, lines = lines_from(self.buffer, data, 64)
         for line in lines:
             if line == b'active':
                 self.idle.activity()
@@ -184,16 +175,13 @@ def displays():
     return found
 
 
-def watch(seconds, policy=None, omarchy=False, config=None):
-    policy = policy if policy is not None else load_policy()
-    policy.omarchy = policy.omarchy or omarchy
+def watch(seconds, policy, config=None):
     omarchy = policy.omarchy
     sessions = {}
-    playing = set()
+    playing = None if policy.needs_media else set()
     media = None
-    media_ready = not policy.needs_media
     media_buffer = b''
-    retry_media = set()
+    retry_media = False
     wayland = wayland_scope(os.environ)
     if omarchy and not wayland:
         raise RuntimeError('Omarchy requires a Wayland session')
@@ -226,16 +214,17 @@ def watch(seconds, policy=None, omarchy=False, config=None):
                 media = start_media()
                 selector.register(media.stdout, selectors.EVENT_READ, 'media')
 
-            def send(name, display, playing, interrupted=None):
+            def send(name, display, interrupted=None):
                 def pending():
+                    nonlocal retry_media
                     if interrupted is not None and interrupted():
                         return True
                     if media and select.select([media.stdout], [], [], 0)[0]:
-                        retry_media.add(display)
+                        retry_media = True
                         return True
                     return False
 
-                app_signal(name, display, playing if media_ready else None, policy, workers.watch,
+                app_signal(name, display, playing, policy, workers.watch,
                            interrupted=pending if interrupted or media else None)
 
             def disconnect(session):
@@ -261,12 +250,10 @@ def watch(seconds, policy=None, omarchy=False, config=None):
                             raise RuntimeError('Wayland socket disappeared')
                 for display, identity in current.items():
                     if display not in sessions:
-                        session_type = WaylandSession if display == wayland else Session
-                        if session_type is WaylandSession:
-                            session = session_type(display, identity, seconds, playing, send,
-                                                   policy.respect_inhibitors)
+                        if display == wayland:
+                            session = WaylandSession(display, identity, seconds, send, policy.respect_inhibitors)
                         else:
-                            session = session_type(display, identity, seconds, playing, send)
+                            session = Session(display, identity, seconds, send)
                         sessions[display] = session
                         selector.register(session.process.stdout, selectors.EVENT_READ, session)
                         print(f'Watching display {display}', flush=True)
@@ -296,36 +283,19 @@ def watch(seconds, policy=None, omarchy=False, config=None):
                     os.read(notify, 65536)
                     refresh()
                     continue  # Discard events from replaced server connections.
+                recheck = False
                 for key, _ in ready:
-                    if isinstance(key.data, tuple) and key.data[0] == 'worker':
+                    if isinstance(key.data, tuple):
                         workers.remove(key.data[1])
-                        for session in live:
-                            if not session.process.stdout.closed:
-                                session.idle.media_changed()
+                        recheck = True
                         continue
                     if key.data == 'media':
-                        data = os.read(key.fd, 65536)
-                        if not data:
-                            raise RuntimeError('Media watcher ended; automatic suspension disabled')
-                        media_buffer += data
-                        lines = media_buffer.split(b'\n')
-                        media_buffer = lines.pop()
-                        if len(media_buffer) > 65536:
-                            raise ValueError('Oversized media update')
-                        if lines:
-                            pids = parse_media(lines[-1])
-                            # An unknown snapshot protects only selected media apps.
-                            changed = media_ready != (pids is not None) or playing != set(pids or ())
-                            playing.clear()
-                            playing.update(pids or ())
-                            media_ready = pids is not None
-                            if changed or retry_media:
-                                retry_media.clear()
-                                if policy.debug:
-                                    print(f'Media-playing app PIDs: {pids}', flush=True)
-                                for session in live:
-                                    if not session.process.stdout.closed:
-                                        session.idle.media_changed()
+                        media_buffer, latest = read_media(key.fd, media_buffer)
+                        recheck |= retry_media or latest != playing
+                        retry_media = False
+                        playing = latest
+                        if policy.debug:
+                            print(f'Media-playing app PIDs: {playing}', flush=True)
                         continue
                     session = key.data
                     try:
@@ -341,6 +311,8 @@ def watch(seconds, policy=None, omarchy=False, config=None):
                         print(f'{session.display}: {error}; resumed.', flush=True)
                 for session in live:
                     if not session.process.stdout.closed:
+                        if recheck:
+                            session.idle.media_changed()
                         session.idle.expire()
     finally:
         with ExitStack() as cleanup:
@@ -363,14 +335,15 @@ def gaming_apply(policy, playing, display, view, force=False, *, worker_watch=No
 
     Returns when to decide again (a monotonic time), or None. Skips the
     process scan when neither windows, media nor a deadline changed."""
-    visible = visible_clients()
+    view.source = visible_clients
+    visible = view.source()
     if visible is None:
         # Never pause without knowing what is on screen.
         raise RuntimeError('Gaming cannot tell which windows are on screen')
     view.now = time.monotonic()
     due = view.next_deadline is not None and view.next_deadline <= view.now
     current = (frozenset(visible), None if playing is None else frozenset(playing))
-    if force or due or current != getattr(view, 'last', None):
+    if force or due or current != view.last:
         view.visible, view.last, view.next_deadline = visible, current, None
         app_signal('SIGSTOP', display, playing, policy, view=view, worker_watch=worker_watch,
                    interrupted=interrupted)
@@ -404,23 +377,13 @@ def hyprland_events():
     raise RuntimeError('Hyprland event socket not found')
 
 
-def lines_from(buffer, data, limit=65536):
-    buffer += data
-    lines = buffer.split(b'\n')
-    buffer = lines.pop()
-    if len(buffer) > limit:
-        raise ValueError('Oversized event line')
-    return buffer, lines
-
-
-def gaming_watch(policy, omarchy=False, config=None):
+def gaming_watch(policy, config=None):
     """Decide on media and window events, and at the one moment the next
     hidden app becomes due. Nothing is polled.
 
     Outside Hyprland, window changes have no event source: Gaming then
     decides on entry, on media changes and at deadlines only.
     """
-    policy.omarchy = policy.omarchy or omarchy
     display = gaming_display()
     view = View(gaming=True, delay=policy.gaming_seconds)
     media = events = None
@@ -478,14 +441,8 @@ def gaming_watch(policy, omarchy=False, config=None):
                         workers.remove(key.data[1])
                         membership_changed = True
                     elif key.data == 'media':
-                        data = os.read(key.fd, 65536)
-                        if not data:
-                            raise RuntimeError('Media watcher ended; gaming mode released')
-                        buffers['media'], lines = lines_from(buffers['media'], data)
-                        if lines:
-                            pids = parse_media(lines[-1])
-                            playing = None if pids is None else set(pids)
-                            changed = True
+                        buffers['media'], playing = read_media(key.fd, buffers['media'])
+                        changed = True
                     else:
                         data = events.recv(65536)
                         if not data:

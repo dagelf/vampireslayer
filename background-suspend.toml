@@ -9,16 +9,21 @@ icon_style = "banner"
 # CLI --minutes overrides it.
 idle_minutes = 1
 
-# What Watching keeps running while you are away:
-#   "none"     every eligible app pauses, even on screen (default)
-#   "focused"  the app owning the focused window keeps running
-#   "visible"  every app with a window on screen keeps running, on any
-#              monitor, including covered, pinned or scratchpad windows
-# If the window list is unknown, "focused" and "visible" keep the display running.
-protect = "none"
+# Watching protects the focused app family by default. Uncomment to change.
+# "focused" keeps the family that owns the focused window at the idle check.
+# "visible" keeps all families on shown Hyprland workspaces and pinned windows.
+#           X11 conservatively counts all managed windows.
+# "none" skips window checks. Use it on desktops without Hyprland or X11
+#        focus information. Unknown focus or visibility keeps apps running.
+# Gaming always protects visible windows, regardless of this setting.
+# protect = "focused"
+
+# Existing protect_visible takes precedence, even when protect is also set.
+# true selects "visible" and false selects "none". Leave it unset for "focused".
+# protect_visible = false
 
 # false (default): only keyboard and mouse input count, so apps that ask to keep
-# the screen awake (a video's wake lock, Omarchy's Stay Awake) are still paused.
+# the screen awake (a video's wake lock, Omarchy's Stay Awake) can still pause.
 # true: compositor idle inhibitors pause the countdown, and on Omarchy, Stay Awake
 # keeps every app running and an app holding a keep-awake request keeps its family
 # running. Neither setting reliably protects calls: add call apps to ignore.
@@ -73,7 +78,7 @@ detect_electron = true
 # while you are away; otherwise they resume with your next keypress.
 ignore = []
 
-# No automatic playback protection. Music, videos and calls may stop after 1 min.
+# Background music, videos and calls may stop after 1 min.
 # [] disables the media monitor. Replace the active line with ONE example:
 # protect_media = ["*"]        # Keep every family reporting MPRIS Playing awake.
 # protect_media = ["firefox*"] # Keep only playing Firefox families awake.

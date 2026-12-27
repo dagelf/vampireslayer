@@ -9,11 +9,13 @@ away or gaming. Keep resume fast, respect explicit exceptions across the
 whole family, and leave unrelated processes alone. Keep the idle path event
 driven with no periodic scans, new daemon, dependencies or policy switches.
 
-## Defaults and compatibility
+## Defaults and compatibility in 1.5.0
+
+For the current Watching default, see [window protection](../README.md#window-protection).
 
 | Situation | Proposed behavior |
 | --- | --- |
-| Watching | Keep `idle_minutes = 1` and `protect = "none"`. Pause eligible visible and playing apps too. Input resumes that display. Skip window queries by default. |
+| Watching | Keep `idle_minutes = 1` and `protect_visible = false`. Pause eligible visible and playing apps too. Input resumes that display. Skip window queries by default. |
 | Gaming | Keep `gaming_seconds = 30` of continuous time off screen. A shown window anywhere in the family resets the timer and resumes it. Preserve zero delay and the immediate one-shot `gaming` command. |
 | Exceptions | Keep `ignore`, `gaming_ignore` and `protect_media` empty. Keep worker exceptions and inhibitor handling off. Start no media helper for an empty list. Keep the shipped targets and Electron detection. |
 | Missing information | Skip ambiguous families. If visibility is required and unknown, release owned pauses on the affected display. Keep default Watching independent of this check. Unknown playback protects only selected roots. |
@@ -53,7 +55,7 @@ the original session.
   Distinguish a valid empty client list from missing monitors or an unplaceable
   mapped client. Return unknown for ambiguous data.
 - Share the decision between `list`, Watching and Gaming. Gaming releases
-  pauses and reports its existing visibility error. With `protect`
+  pauses and reports its existing visibility error. With `protect_visible`
   enabled, Watching keeps that display running, logs why and retries on the
   next decision. This changes the current opt-in behavior on unsupported
   desktops. Document it in the README and sample TOML.
