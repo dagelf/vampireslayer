@@ -1,5 +1,15 @@
 # Validation
 
+## 1.6.1 — narrower worker exceptions
+
+- The Python suite ran 128 tests with four skips and no failures. Private
+  bus wrappers cover three skipped cases. The fourth requires live systemd.
+- Disposable families verified that a Node.js child allows suspension unless
+  explicitly added to the worker list. Cargo and rsync exits triggered fresh
+  decisions in Watching and Gaming. A late ffmpeg child released the family.
+- All eight combinations of the three commented worker groups loaded
+  successfully with worker exceptions enabled. Ruff and `git diff --check` passed.
+
 ## 1.6.0 — focused by default (2026-12-27)
 
 - The Python suite ran 127 tests with four skips and no failures. Private

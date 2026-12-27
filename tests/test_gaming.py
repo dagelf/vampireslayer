@@ -208,7 +208,7 @@ class GamingTests(IsolatedTest):
     def test_worker_exit_rechecks_hidden_family(self):
         policy = self.policy()
         policy.worker_exceptions = True
-        family = self.browser(self.display, name='code', child_name='node')
+        family = self.browser(self.display, name='code', child_name='rsync')
         calls = []
 
         def apply(name, *args, **kwargs):

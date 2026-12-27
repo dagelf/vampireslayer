@@ -15,7 +15,11 @@ suspends idle Chrome, Chromium, Firefox, Opera, Brave, and Electron app families
 then resumes them when you return to the keyboard or mouse. Your tabs and windows
 stay open; unnecessary background CPU work stops while the apps are suspended.
 
-**New in 1.6.0** — After one minute without input, Watching keeps the
+**New in 1.6.1** — [Worker exceptions](#worker-exceptions) remain off by
+default. The bundled list now covers builds, media conversion and transfers.
+Broader patterns are commented out.
+
+After one minute without input, Watching keeps the
 focused app running and pauses other eligible browser and Electron families.
 Input resumes them immediately. Background calls, downloads, music and builds
 can pause. Add essential apps to `ignore`.
@@ -402,7 +406,7 @@ Use [`background-suspend.toml`](background-suspend.toml) as the policy reference
 | `ignore` | `[]`. A match anywhere protects the family. Add `"1password*"` or `"bitwarden*"` if background jobs use their SSH agent or CLI while you are away. |
 | `protect_media` | `[]`. No media monitor. Set root executable patterns or `["*"]` to protect playback. |
 | `worker_exceptions` | `false`: opt in to preserving apps with matching background workers. |
-| `background_workers` | Configurable process/argument-token patterns for Node, builds, language servers, explicit worker scripts, transfers, and headless jobs. Used only when worker exceptions are enabled. |
+| `background_workers` | Build tools, `ffmpeg` and `rsync`. Used only when worker exceptions are enabled. |
 
 Owned descendants follow their app root, including helpers without display variables.
 Families spanning known displays stay running. To include standalone
@@ -434,9 +438,20 @@ While status is unresolved, matching families are kept awake. A monitor failure
 ends the watcher and releases its pauses. Use `ignore` for calls or other
 apps that must keep running even without an MPRIS player.
 
-Worker exceptions keep an **entire app family** awake while a matching worker
-exists. Worker exits trigger an immediate recheck using pidfds. Use app ignore
-rules for browser service workers and worker threads inside renderers.
+### Worker exceptions
+
+Set `worker_exceptions = true` to keep an eligible app family running while
+a process name or argument matches `background_workers`. For example, a
+`cargo` build launched inside VS Code keeps the editor running. The watcher
+rechecks the family when the worker exits. A standalone `cargo` process
+doesn't become a suspension target by appearing in this list.
+
+Matching depends on process lifetime. An idle language server can keep an
+editor awake indefinitely. The bundled TOML leaves runtimes, package managers,
+language servers, worker scripts and headless flags commented out. Uncomment
+only the patterns you need. **Existing personal lists are preserved.** To
+adopt the narrower list, copy the `background_workers` block from
+[`background-suspend.toml`](background-suspend.toml) into your personal file.
 
 ## Commands
 

@@ -24,9 +24,11 @@ counts. Double-click to edit the TOML. Save to reload immediately. Set
 `protect_media = ["*"]` to keep all MPRIS playback running, or list selected
 root executable patterns. The default `[]` runs no media monitor.
 Use `ignore` for apps you always need, including voice chat.
-In 1.6.0, Watching defaults to `"focused"`. Choose `protect = "visible"` to
+Watching defaults to `"focused"`. Choose `protect = "visible"` to
 keep every app on screen running or `"none"` to skip window checks.
 An explicit `protect_visible` wins. Comment it out to use the focused default.
+Worker exceptions remain off by default. The 1.6.1 list covers builds,
+media conversion and transfers. Broader patterns are commented out.
 Vampire Slayer waits 10 seconds after the last app resumes before restoring
 Hyprland's unresponsive-app dialog. Set `restore_dialog_seconds` to tune it.
 

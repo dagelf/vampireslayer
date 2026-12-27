@@ -558,13 +558,13 @@ class DesktopTests(IsolatedTest):
 
     def test_late_exemption_releases_the_entire_family(self):
         display = f':late-protected-{os.getpid()}'
-        root, child = fixtures.IdleTests.browser(self, display, name='slack', child_name='node')
+        root, child = fixtures.IdleTests.browser(self, display, name='slack', child_name='ffmpeg')
         policy = vs_policy.load_policy()
         full = vs_processes.process_snapshot()
         initial = {root: full[root]}
         registered = []
         for reason in ('ignore', 'playing', 'visible', 'worker', 'display'):
-            policy.ignore = ['node'] if reason == 'ignore' else []
+            policy.ignore = ['ffmpeg'] if reason == 'ignore' else []
             policy.worker_exceptions = reason == 'worker'
             policy.protect = 'visible' if reason == 'visible' else 'none'
             policy.protect_media = ['*'] if reason == 'playing' else []

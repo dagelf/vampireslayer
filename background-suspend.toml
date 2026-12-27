@@ -88,13 +88,17 @@ ignore = []
 # For calls or apps without MPRIS, add them to ignore instead.
 protect_media = []
 
-# Optional background-work exceptions. OFF by default. When enabled, a matching
-# process/argument token keeps its whole app family awake until that process exits.
-# These are process-lifetime hints, not a measurement of whether a worker is busy.
+# Optional worker exceptions. Set to true to keep an eligible app family
+# running while a process name or argument matches a pattern below.
+# For example, a cargo build launched by an editor keeps that editor awake.
 worker_exceptions = false
 background_workers = [
-  "node", "nodejs", "bun", "deno", "npm", "npx", "pnpm", "yarn",
-  "*language-server*", "tsserver.js", "*worker*.js", "*worker*.mjs",
   "make", "ninja", "cmake", "cargo", "rustc", "gcc", "g++", "clang*",
-  "ffmpeg", "rsync", "--headless", "--headless=*",
+  "ffmpeg", "rsync",
+
+  # Uncomment only what you need. A long-lived match can keep the app
+  # awake indefinitely, even when the worker is idle.
+  # "node", "nodejs", "bun", "deno", "npm", "npx", "pnpm", "yarn",
+  # "*language-server*", "tsserver.js", "*worker*.js", "*worker*.mjs",
+  # "--headless", "--headless=*",
 ]

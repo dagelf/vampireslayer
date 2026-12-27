@@ -290,6 +290,9 @@ signal.pause()
         self.assert_state(opera + server, False)
         policy.worker_exceptions = True
         engine.app_signal('SIGSTOP', display, set(), policy)
+        self.assert_state(chrome, True)
+        policy.background_workers.append('node')
+        engine.app_signal('SIGSTOP', display, set(), policy)
         self.assert_state(chrome + opera + server, False)
         self.assert_state(brave, True)
         engine.app_signal('SIGCONT', display, policy=policy)
@@ -316,6 +319,21 @@ class PolicyTests(IsolatedTest):
         self.assertEqual(policy.protect, 'focused')
         self.assertFalse(policy.respect_inhibitors)
         self.assertEqual((policy.ignore, policy.gaming_ignore, policy.protect_media), ([], [], []))
+
+    def test_bundled_worker_exceptions_are_narrow_and_opt_in(self):
+        policy = vs_policy.load_policy()
+        self.assertEqual(policy.background_workers, [
+            'make', 'ninja', 'cmake', 'cargo', 'rustc', 'gcc', 'g++', 'clang*', 'ffmpeg', 'rsync',
+        ])
+        editor = self.proc(10, 'code')
+        build = self.proc(11, 'clang++', 10)
+        self.assertIsNone(engine.exemption(editor, [editor, build], policy, set()))
+        policy.worker_exceptions = True
+        self.assertEqual(engine.exemption(editor, [editor, build], policy, set()), 'background worker')
+        for name in ('node', 'npm', 'typescript-language-server', 'tsserver.js',
+                     'worker.js', 'worker.mjs', '--headless', '--headless=new'):
+            child = self.proc(11, 'helper', 10, argv=(name,))
+            self.assertIsNone(engine.exemption(editor, [editor, child], policy, set()), name)
 
     def test_nested_matches_and_helpers_stay_in_one_family(self):
         processes = {10: self.proc(10, 'code'), 11: self.proc(11, 'sh', 10, ''),
@@ -398,7 +416,7 @@ class WorkerWatchTests(IsolatedTest):
 
     def test_worker_exit_rechecks_idle_family_without_media_monitor(self):
         display = f':test-worker-{os.getpid()}'
-        editor = self.browser(display, 'code', 'node')
+        editor = self.browser(display, 'code', 'cargo')
         other = self.browser(display, 'chromium')
         watcher = subprocess.Popen([sys.executable, '-c', WATCH_TEST_CODE],
                                    cwd=Path(__file__).parent,
