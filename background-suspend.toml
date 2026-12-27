@@ -88,9 +88,18 @@ ignore = []
 # For calls or apps without MPRIS, add them to ignore instead.
 protect_media = []
 
-# Optional worker exceptions. Set to true to keep an eligible app family
-# running while a process name or argument matches a pattern below.
-# For example, a cargo build launched by an editor keeps that editor awake.
+# Optional worker exceptions. Listing a tool here never makes it a suspension
+# target. The suspend list and Electron detection select the apps to pause.
+# Each app's family includes its descendants and any other processes in its
+# dedicated launch scope. This applies to browsers and custom targets too.
+#
+# With the defaults, make or rsync can pause along with VS Code when run in
+# its integrated terminal (code -> shell -> make). The same command in a
+# standalone Kitty terminal stays running because that family isn't targeted.
+#
+# Set to true to keep the whole family running while any member's executable
+# name or argument matches a pattern below. The watcher rechecks the family
+# when the matching process exits.
 worker_exceptions = false
 background_workers = [
   "make", "ninja", "cmake", "cargo", "rustc", "gcc", "g++", "clang*",
