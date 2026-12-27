@@ -15,20 +15,15 @@ Preview: `preview.png` (original pixel-art promotional banner)
 Chrome or Firefox eating CPU while you're out for lunch, even when they have
 nothing to do? Vampire Slayer to the rescue.
 
-Pause CPU-hungry background browsers and Electron apps when you walk away; resume
-them when you return. Keep detected media playing, choose an ignore list, or
-suspend even with media. Optional background-worker exceptions preserve jobs you
-want to keep running. Works with Omarchy/Hyprland, compatible Wayland compositors,
-GNOME/Mutter, and X11/VNC. Uses event notifications and systemd user-service cleanup.
+Watching pauses eligible browsers and Electron apps after one minute without
+input, even on screen or playing media. Input resumes them. Gaming pauses
+eligible apps after 30 seconds off screen. No app is ignored by default.
 
-Reduce background CPU work to save power and help extend battery life, even
-while watching media. Detected audio/video keeps playing by default, and allowed
-apps on your ignore list continue running.
-
-Click the vampire to cycle Slayer watching, Gaming mode, and Slayer suspended.
-Gaming pauses selected windowless apps. Double-click opens
-your TOML in the default editor. Monochrome pixel glyphs by default, optional color,
-and documented Hyprland hotkeys through Omarchy IPC. Brought to you by dagelf.
+Click to cycle Watching, Gaming and Suspended. Hover to see paused apps and
+counts. Double-click to edit the TOML. Save to reload immediately. Set
+`protect_media = ["*"]` to keep all MPRIS playback running, or list selected
+root executable patterns. The default `[]` runs no media monitor.
+Use `ignore` for apps you always need, including voice chat.
 
 Also see the graphic equalizer and audio pause/cycle hotkeys linked in the README.
 

@@ -211,7 +211,7 @@ class WaylandStateTests(unittest.TestCase):
         ipc.chmod(0o700)
         config = path / 'policy.toml'
         config.write_text('suspend=["vs-idle-fixture","vs-other-fixture"]\ndetect_electron=false\n'
-                          'suspend_media=["*"]\nidle_minutes=7\nrespect_inhibitors=true\n')
+                          'protect_media=[]\nidle_minutes=7\nrespect_inhibitors=true\n')
         env = dict(os.environ, WAYLAND_DISPLAY='wayland-test', XDG_RUNTIME_DIR=directory,
                    PATH=directory + os.pathsep + os.environ['PATH'])
         env.pop('HYPRLAND_INSTANCE_SIGNATURE', None)
@@ -269,7 +269,7 @@ class WaylandStateTests(unittest.TestCase):
         ipc.write_text('#!/bin/sh\necho >> "$XDG_RUNTIME_DIR/calls"\nexit 1\n')
         ipc.chmod(0o700)
         config = path / 'policy.toml'
-        config.write_text('suspend=["vs-idle-fixture"]\ndetect_electron=false\nsuspend_media=["*"]\n')
+        config.write_text('suspend=["vs-idle-fixture"]\ndetect_electron=false\nprotect_media=[]\n')
         env = dict(os.environ, WAYLAND_DISPLAY='wayland-test', XDG_RUNTIME_DIR=directory,
                    PATH=directory + os.pathsep + os.environ['PATH'])
         child = subprocess.Popen(['vs-idle-fixture', '-c', 'import signal; signal.pause()'],

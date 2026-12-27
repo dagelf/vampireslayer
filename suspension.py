@@ -1,4 +1,5 @@
 """Track pending stops across watcher exits, independently of app policy."""
+from collections import Counter
 from contextlib import contextmanager
 import fcntl
 import json
@@ -60,8 +61,11 @@ class Journal:
             data = json.loads(path.read_bytes())
             if data['boot'] == self.boot:
                 self.records = data['records']
+        self.activity = None
         self.keep = set()
         self.dirty = False
+        # Set by a caller that may stop apps; restoring never depends on it.
+        self.hide_not_responding = None  # Resume-only transitions have no policy.
 
     def save(self):
         with tempfile.NamedTemporaryFile(mode='w', dir=self.path.parent, delete=False) as file:
@@ -80,7 +84,7 @@ class Journal:
             self.records[key] = dict(display=display, **record)
             self.save()
 
-    def prepare(self, proc, display):
+    def prepare(self, proc, display, app=''):
         """Record a pending stop without writing; commit() before signalling.
 
         Returns the record key, or None when the target is gone, reused, or was
@@ -96,7 +100,7 @@ class Journal:
             return None
         self.keep.add(key)
         if key not in self.records:
-            self.records[key] = dict(display=display, pid=proc.pid, started=started)
+            self.records[key] = dict(display=display, pid=proc.pid, started=started, app=app)
             self.dirty = True
         return key
 
@@ -104,8 +108,8 @@ class Journal:
         if self.records.pop(key, None) is not None:
             self.dirty = True
 
-    def stop(self, proc, fd, display):
-        key = self.prepare(proc, display)
+    def stop(self, proc, fd, display, app=''):
+        key = self.prepare(proc, display, app)
         if key is None:
             return
         self.commit()
@@ -116,19 +120,44 @@ class Journal:
             self.commit()
             raise
 
-    def claim_scope(self, path, display):
+    def claim_scope(self, path, display, app='', processes=1):
         inode = path.stat().st_ino
         key = f'scope:{path}:{inode}'
         if (path / 'cgroup.freeze').read_text().strip() != '0':
             if key in self.records:
                 self.keep.add(key)
             return False
-        self.track(key, display, scope=str(path), inode=inode)
+        self.track(key, display, scope=str(path), inode=inode, app=app, processes=processes)
         return True
+
+    def paused_apps(self):
+        return {record.get('app') or '?' for record in self.records.values()}
+
+    def report(self):
+        counts = Counter()
+        for record in self.records.values():
+            counts[record.get('app') or '?'] += record.get('processes', 1)
+        total = sum(counts.values())
+        if self.activity != 'active':
+            if counts:
+                print('Paused: ' + ', '.join(f'{app} ({counts[app]} processes)'
+                                             for app in sorted(counts)), flush=True)
+            else:
+                print('Nothing to pause', flush=True)
+            print(f'Total: {total} processes paused', flush=True)
+        status = dict(activity='paused' if total else self.activity,
+                      pausedApps=sorted(counts), pausedProcesses=total)
+        try:
+            with tempfile.NamedTemporaryFile(mode='w', dir=self.path.parent, delete=False) as file:
+                json.dump(status, file)
+            os.replace(file.name, self.path.with_name('activity.json'))
+        except OSError as error:
+            print(f'Could not update bar status: {error}', flush=True)
 
     def reconcile(self, display):
         errors = []
         changed = False
+        resumed = set()
         for key, record in list(self.records.items()):
             if key in self.keep or (display is not None and record['display'] != display):
                 continue
@@ -139,12 +168,87 @@ class Journal:
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
                 errors.append(f'{key}: {error}')
                 continue
+            resumed.add(record.get('app') or '?')
             del self.records[key]
             changed = True
         if changed:
             self.save()
+        # Only apps with nothing left paused count as resumed.
+        resumed -= self.paused_apps()
+        if resumed:
+            print('Resumed: ' + ', '.join(sorted(resumed)), flush=True)
+        if self.activity:
+            self.report()
         if errors:
             raise RuntimeError('Could not resume ' + ', '.join(errors))
+
+
+ANR = 'misc:enable_anr_dialog'
+
+
+def hyprctl(*args):
+    if not os.environ.get('HYPRLAND_INSTANCE_SIGNATURE'):
+        return None
+    try:
+        result = subprocess.run(['hyprctl', *args], capture_output=True, text=True, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def anr_dialog():
+    """Hyprland's "not responding" dialog setting, or None off Hyprland."""
+    try:
+        data = json.loads(hyprctl('-j', 'getoption', ANR) or 'null')
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    value = data.get('bool', data.get('int'))
+    return bool(value) if isinstance(value, (bool, int)) else None
+
+
+def set_anr_dialog(enabled):
+    value = 'true' if enabled else 'false'
+    # Lua configs (0.55+) dropped runtime keywords; older ones lack eval.
+    return (hyprctl('eval', f'hl.config({{ misc = {{ enable_anr_dialog = {value} }} }})') == 'ok'
+            or hyprctl('keyword', ANR, value) == 'ok')
+
+
+def quiet_not_responding(directory, paused, hide):
+    """Hide Hyprland's dialog while anything is paused, then put back the
+    user's setting. The saved setting survives crashes; any later
+    transition with nothing paused restores it."""
+    saved = directory / 'anr.json'
+    instance = os.environ.get('HYPRLAND_INSTANCE_SIGNATURE', '')
+    try:
+        record = json.loads(saved.read_text())
+        if not isinstance(record, dict):
+            raise ValueError
+    except FileNotFoundError:
+        record = None
+    except (OSError, ValueError):
+        record = {}  # Unreadable: nothing trustworthy to restore.
+    if record is not None and record.get('instance') != instance:
+        # A Hyprland session that has ended took its runtime setting with it.
+        saved.unlink(missing_ok=True)
+        record = None
+    if paused and hide is not False:
+        if not hide or record is not None:
+            return
+        enabled = anr_dialog()
+        if enabled is None:
+            return
+        with tempfile.NamedTemporaryFile(mode='w', dir=directory, delete=False) as file:
+            json.dump(dict(enabled=enabled, instance=instance), file)
+        os.replace(file.name, saved)
+        if enabled:
+            set_anr_dialog(False)
+    elif record is not None:
+        # Keep the saved setting until it is really back, to retry later.
+        if record.get('enabled') is True and not set_anr_dialog(True):
+            return
+        saved.unlink(missing_ok=True)
 
 
 @contextmanager
@@ -153,5 +257,8 @@ def transition(display):
     with (directory / 'lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         journal = Journal(directory / 'stops.json')
-        yield journal
-        journal.reconcile(display)
+        try:
+            yield journal
+            journal.reconcile(display)
+        finally:
+            quiet_not_responding(directory, bool(journal.records), journal.hide_not_responding)

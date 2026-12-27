@@ -43,7 +43,7 @@ class PluginTests(unittest.TestCase):
             self.assertEqual(service.icon_style(), 'banner')
             path = service.user_config()
             path.parent.mkdir(parents=True)
-            path.write_text('ignore = []\n')  # Existing configs need no migration.
+            path.write_text('ignore = []\n')  # Missing icon setting uses the default.
             self.assertEqual(service.icon_style(), 'banner')
             self.assertEqual(app.load_policy(path).icon_style, 'banner')
             for style in service.ICON_STYLES:
@@ -106,7 +106,7 @@ class PluginTests(unittest.TestCase):
             user = Path(directory) / 'user.toml'
             user.write_text('')
             for options, expected in (([], user), (['--config', str(app.CONFIG)], app.CONFIG)):
-                with mock.patch.object(sys, 'argv', ['background-suspend', 'list', '--suspend-media', *options]), \
+                with mock.patch.object(sys, 'argv', ['background-suspend', 'list', *options]), \
                      mock.patch.object(app, 'USER_CONFIG', user), \
                      mock.patch.object(app, 'load_policy', wraps=app.load_policy) as load, \
                      mock.patch.object(app, 'process_snapshot', return_value={}):

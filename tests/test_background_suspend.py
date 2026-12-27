@@ -3,6 +3,8 @@
 Uses a private D-Bus session and disposable browser-named processes, never the
 desktop's browsers. No network or desktop display is needed.
 """
+from contextlib import redirect_stdout
+import io
 import importlib.machinery
 import importlib.util
 import json
@@ -13,6 +15,9 @@ import signal
 import subprocess
 import sys
 import tempfile
+
+# Never touch the live compositor's settings, here or in child processes.
+os.environ.pop('HYPRLAND_INSTANCE_SIGNATURE', None)
 import time
 import unittest
 from unittest import mock
@@ -39,7 +44,7 @@ from pathlib import Path
 from test_background_suspend import app
 display = os.environ['DISPLAY']
 send = app.app_signal
-app.app_signal = lambda name, scope=None, playing=None, policy=None, worker_watch=None: send(name, display, playing, policy, worker_watch)
+app.app_signal = lambda name, scope=None, playing=None, policy=None, worker_watch=None, **kwargs: send(name, display, playing, policy, worker_watch, **kwargs)
 app.displays = lambda: {display: (1, 1)}
 popen = app.subprocess.Popen
 def start(command, **kwargs):
@@ -53,8 +58,7 @@ with tempfile.TemporaryDirectory() as directory:
     app.XSOCKETS = Path(directory)
     policy = app.load_policy()
     policy.worker_exceptions = os.environ.get('TEST_WORKERS') == '1'
-    if os.environ.get('TEST_NO_MEDIA') == '1':
-        policy.suspend_media = ['*']
+    policy.protect_media = [] if os.environ.get('TEST_NO_MEDIA') == '1' else ['*']
     app.watch(.1, policy)
 '''
 
@@ -205,17 +209,56 @@ signal.pause()
                 self.fail(f'Expected stopped={stopped}, got {states}')
             time.sleep(.01)
 
+    def test_visible_playback_default_selective_and_wildcard(self):
+        from suspension import runtime_dir
+        display = f':playback-{os.getpid()}'
+        firefox = self.browser(display)
+        chrome = self.browser(display, 'chrome')
+        policy = app.load_policy()
+        playing = {firefox[1], chrome[0]}
+        status = runtime_dir() / 'activity.json'
+        log = io.StringIO()
+        with redirect_stdout(log), mock.patch.object(app, 'visible_clients') as windows:
+            windows.return_value = set(firefox + chrome)
+            app.app_signal('SIGSTOP', display, playing, policy)
+            windows.assert_not_called()
+            self.assert_state(firefox + chrome, True)
+            state = json.loads(status.read_text())
+            self.assertEqual(state['activity'], 'paused')
+            self.assertEqual(state['pausedApps'], ['chrome', 'firefox'])
+            self.assertEqual(state['pausedProcesses'], 4)
+            policy.protect_media = ['firefox*']
+            for snapshot in (playing, None):
+                app.app_signal('SIGSTOP', display, snapshot, policy)
+                self.assert_state(firefox, False)
+                self.assert_state(chrome, True)
+            policy.protect_media = ['*']
+            app.app_signal('SIGSTOP', display, playing, policy)
+            self.assert_state(firefox + chrome, False)
+            self.assertEqual(json.loads(status.read_text())['activity'], 'idle')
+            app.app_signal('SIGSTOP', display, {chrome[0]}, policy)
+            self.assert_state(firefox, True)
+            self.assert_state(chrome, False)
+            app.app_signal('SIGCONT', display)
+            self.assert_state(firefox + chrome, False)
+            self.assertEqual(json.loads(status.read_text())['activity'], 'active')
+        for message in ('Total: 4 processes paused', 'Kept firefox', 'playing (protect_media)',
+                        'Resumed: firefox', 'Nothing to pause'):
+            self.assertIn(message, log.getvalue())
+
     def test_only_playing_family_is_exempt_on_shared_display(self):
+        policy = app.load_policy()
+        policy.protect_media = ['firefox*']
         display = f':test-{os.getpid()}'
         playing = self.browser(display)
         idle = self.browser(display)
         elsewhere = self.browser(display + '-other')
-        app.app_signal('SIGSTOP', display, {playing[0]})
+        app.app_signal('SIGSTOP', display, {playing[0]}, policy)
         self.assert_state(playing + elsewhere, False)
         self.assert_state(idle, True)
-        app.app_signal('SIGSTOP', display, set())  # Paused or Stopped: exemption removed.
+        app.app_signal('SIGSTOP', display, set(), policy)  # Paused or Stopped: exemption removed.
         self.assert_state(playing + idle, True)
-        app.app_signal('SIGSTOP', display, {playing[0]})  # Playback event resumes this family.
+        app.app_signal('SIGSTOP', display, {playing[0]}, policy)  # Playback event resumes this family.
         self.assert_state(playing, False)
         self.assert_state(idle, True)
         app.app_signal('SIGCONT', display)
@@ -228,11 +271,12 @@ signal.pause()
         brave = self.browser(display, 'brave-browser')
         server = self.browser(display, 'node')
         policy = app.load_policy()
+        policy.protect_media = ['chromium']
         policy.ignore = ['opera']
         app.app_signal('SIGSTOP', display, {chrome[1]}, policy)
         self.assert_state(chrome + opera + server, False)
         self.assert_state(brave, True)
-        policy.suspend_media = ['chromium']
+        policy.protect_media = []
         app.app_signal('SIGSTOP', display, {chrome[1]}, policy)
         self.assert_state(chrome + brave, True)
         self.assert_state(opera + server, False)
@@ -259,7 +303,10 @@ class PolicyTests(unittest.TestCase):
         families = app.app_families(processes, policy)
         self.assertEqual({root.argv[0] for root, _, _ in families}, set(expected))
         self.assertFalse(policy.worker_exceptions)
-        self.assertTrue(policy.needs_media)
+        self.assertFalse(policy.needs_media)
+        self.assertEqual(policy.idle_minutes, 1)
+        self.assertFalse(policy.protect_visible or policy.respect_inhibitors)
+        self.assertEqual((policy.ignore, policy.gaming_ignore, policy.protect_media), ([], [], []))
 
     def test_nested_matches_and_helpers_stay_in_one_family(self):
         processes = {10: self.proc(10, 'code'), 11: self.proc(11, 'sh', 10, ''),
@@ -268,8 +315,9 @@ class PolicyTests(unittest.TestCase):
         root, members, _ = app.app_families(processes, policy)[0]
         self.assertEqual(root.pid, 10)
         self.assertEqual({p.pid for p in members}, {10, 11, 12, 13})
+        policy.protect_media = ['code']
         self.assertEqual(app.exemption(root, members, policy, {13}), 'playing')
-        policy.suspend_media = ['code']
+        policy.protect_media = []
         self.assertIsNone(app.exemption(root, members, policy, {13}))
         policy.ignore = ['node']
         self.assertEqual(app.exemption(root, members, policy, {13}), 'ignored')
@@ -289,8 +337,9 @@ class PolicyTests(unittest.TestCase):
 
     def test_unknown_media_and_global_override(self):
         proc, policy = self.proc(10, 'chrome'), app.load_policy()
+        policy.protect_media = ['*']
         self.assertEqual(app.exemption(proc, [proc], policy, None), 'media unknown')
-        policy.suspend_media = ['*']
+        policy.protect_media = []
         self.assertFalse(policy.needs_media)
         self.assertIsNone(app.exemption(proc, [proc], policy, None))
         policy.ignore = ['chrome']
@@ -301,7 +350,7 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(app.exemption(root, [root, controller], app.load_policy(), set()), 'controller')
 
     def test_bad_config_and_media_snapshots_fail_validation(self):
-        for value in ('ignore = "chrome"', 'worker_exceptions = 1', 'suspend = [false]', 'typo = true', 'icon_style = false'):
+        for value in ('suspend_media = []', 'protect_media = "*"', 'ignore = "chrome"', 'worker_exceptions = 1', 'suspend = [false]', 'typo = true', 'icon_style = false'):
             with self.subTest(value=value), tempfile.NamedTemporaryFile(mode='w') as file:
                 file.write(value)
                 file.flush()

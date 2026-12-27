@@ -52,6 +52,10 @@ ShellRoot {
     root.check(defaultIcon.iconStyle === "banner" && !defaultIcon.colorful,"default icon uses monochrome banner symbols");
     root.check(defaultIcon.poses.watching.length === 16,"default sprites loaded");
     root.check(icon().iconStyle === "crescent-bat" && icon().poses.watching.length === 16,"configured icon reaches widget");
+    service.acceptStatus(JSON.stringify({mode:"watching",activeState:"active",activity:"idle"}));
+    root.check(widget.idle && !widget.paused, "idle indicator");
+    service.acceptStatus(JSON.stringify({mode:"watching",activeState:"active",activity:"paused",pausedApps:["firefox"],pausedProcesses:3,protectMedia:["*"]}));
+    root.check(widget.paused && !widget.idle && widget.details.includes("firefox"), "paused indicator");
     service.cycle(); root.step=1;
    }
    else if (root.step === 1 && service.mode === "gaming") { root.check(icon().iconStyle === "night-candle","icon follows updated status"); service.cycle(); root.step=2; }

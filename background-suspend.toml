@@ -1,12 +1,17 @@
 # Bar icon: banner (default: monitor, gamepad, moon), nosferatu (02),
 # widows-peak (03), crescent-bat (08),
 # sleeping-screen (18), night-candle (19), or fanged-skull (20).
-# Save and cycle the plugin mode to apply. Monochrome remains the default;
+# Save to apply changes immediately. Monochrome remains the default;
 # the optional colorIcons setting is controlled through Omarchy's bar settings.
 icon_style = "banner"
 
-# Watching uses this many idle minutes. CLI --minutes overrides it.
-idle_minutes = 15
+# Watching: pause apps after this many minutes without keyboard or mouse input.
+# CLI --minutes overrides it.
+idle_minutes = 1
+
+# Watching pauses eligible apps even on screen. Enable this to spare a family
+# with a window on a shown workspace, including covered or pinned windows.
+protect_visible = false
 
 # false (default): only keyboard and mouse input count, so apps that ask to keep
 # the screen awake (a video's wake lock, Omarchy's Stay Awake) are still paused.
@@ -15,9 +20,24 @@ idle_minutes = 15
 # running. Neither setting reliably protects calls: add call apps to ignore.
 respect_inhibitors = false
 
-# Gaming is opt-in. Only windowless members of the suspend list can qualify.
-# Example: gaming = ["slack", "discord*"]. Browsers stay running.
-gaming = []
+# Hyprland shows a "not responding" dialog for any window whose app is paused.
+# true (default): the dialog is turned off while apps are paused, and your own
+# setting is put back when they resume, also after a crash or restart.
+# false: leave the dialog alone.
+hide_not_responding = true
+
+# Gaming: pause every eligible app, browsers included, once none of its windows
+# has been on screen for gaming_seconds, even while you are playing. Switching
+# to a paused app's workspace resumes it at once. A paused browser opens links
+# only after you switch to it.
+gaming_seconds = 30
+# Extra Gaming-only exceptions, e.g. ["discord*", "vesktop"] for voice chat.
+gaming_ignore = []
+
+# Pauses, totals, resumes and reasons for keeping apps running are always logged.
+# Enable extra discovery and media details with debug.
+# Read with journalctl --user -u vampireslayer.service -f
+debug = false
 
 # Executable basenames, case-insensitive shell globs. Entire process families
 # follow their root. Missing display information is checked against live sockets.
@@ -45,9 +65,15 @@ detect_electron = true
 # while you are away; otherwise they resume with your next keypress.
 ignore = []
 
-# Playing media protects every app by default. Override for named app roots,
-# e.g. ["chromium", "chrome", "discord*"], or ["*"] to suspend even with media.
-suspend_media = []
+# No automatic playback protection. Music, videos and calls may stop after 1 min.
+# [] disables the media monitor. Replace the active line with ONE example:
+# protect_media = ["*"]        # Keep every family reporting MPRIS Playing awake.
+# protect_media = ["firefox*"] # Keep only playing Firefox families awake.
+# One playing tab protects its entire browser family. Saving a nonempty list
+# enables event-driven MPRIS monitoring (no polling). When playback stops or
+# pauses, an already idle family is checked again immediately.
+# For calls or apps without MPRIS, add them to ignore instead.
+protect_media = []
 
 # Optional background-work exceptions. OFF by default. When enabled, a matching
 # process/argument token keeps its whole app family awake until that process exits.

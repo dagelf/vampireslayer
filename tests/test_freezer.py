@@ -31,6 +31,40 @@ class FreezerTests(unittest.TestCase):
             (self.proc / str(pid)).mkdir()
             (self.proc / str(pid) / 'cgroup').write_text('0::' + self.group + '\n')
 
+    def app_scope(self, members):
+        """An ordinary app scope (uwsm, or one the app made) under app.slice."""
+        unit = 'app-Hyprland-slack-1a2b3c4d.scope'
+        group = f'/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/app.slice/app-graphical.slice/{unit}'
+        path = self.cgroup / group.lstrip('/')
+        path.mkdir(parents=True)
+        (path / 'cgroup.procs').write_text(''.join(f'{pid}\n' for pid in members))
+        for pid, ppid, exe in members.values():
+            (self.proc / str(pid)).mkdir()
+            (self.proc / str(pid) / 'cgroup').write_text('0::' + group + '\n')
+            (self.proc / str(pid) / 'stat').write_text(f'{pid} (x) S {ppid} ' + '0 ' * 20)
+            (self.proc / str(pid) / 'exe').symlink_to(exe)
+        (self.proc / '1').mkdir(exist_ok=True)
+        (self.proc / '1' / 'comm').write_text('systemd\n')
+        return unit
+
+    def test_app_scope_freezes_only_when_the_app_is_alone_in_it(self):
+        ok = subprocess.CompletedProcess([], 0)
+        # Slack, its child, and a crash reporter it orphaned beside its binary.
+        unit = self.app_scope({20: (20, 1, '/opt/slack/slack'), 21: (21, 20, '/opt/slack/slack'),
+                               22: (22, 1, '/opt/slack/crashpad')})
+        with mock.patch.object(freezer.subprocess, 'run', return_value=ok) as run:
+            self.assertTrue(freezer.freeze_family(20, [20, 21], True))
+            self.assertEqual(run.call_args.args[0], ['systemctl', '--user', 'freeze', unit])
+        self.assertIsNone(freezer.app_scope(20))  # Not dedicated: never folded into families.
+
+    def test_shared_app_scope_falls_back_to_signals(self):
+        # Firefox started from a terminal shares the terminal's scope.
+        self.app_scope({30: (30, 1, '/usr/bin/foot'), 31: (31, 30, '/usr/lib/firefox/firefox'),
+                        32: (32, 1, '/usr/bin/sleep')})
+        with mock.patch.object(freezer.subprocess, 'run') as run:
+            self.assertFalse(freezer.freeze_family(31, [31], True))
+            run.assert_not_called()
+
     def test_freeze_and_thaw_entire_scope(self):
         with mock.patch.object(freezer.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)) as run:
             self.assertTrue(freezer.freeze_family(10, [10, 11], True))
@@ -105,7 +139,7 @@ class FreezerTests(unittest.TestCase):
 
     def test_managed_scope_never_receives_sigstop(self):
         root = app.Process(10, 1, 1, ('firefox',), '/bin/firefox', ':test')
-        policy = app.Policy(['firefox'], [], ['*'], [], detect_electron=False)
+        policy = app.Policy(['firefox'], [], [], [], detect_electron=False)
         with mock.patch.object(app, 'process_snapshot', return_value={10: root}), \
              mock.patch.object(app, 'pin', return_value=123), \
              mock.patch.object(app.os, 'close'), \

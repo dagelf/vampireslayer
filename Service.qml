@@ -10,8 +10,15 @@ Item {
     property string mode: "suspended"
     property string iconStyle: "banner"
     property string activeState: "unknown"
-    property int idleMinutes: 15
-    property bool gamingConfigured: false
+    property int idleMinutes: 1
+    property int gamingSeconds: 30
+    property var gamingIgnore: []
+    property bool protectVisible: false
+    property string activity: "active"
+    property var pausedApps: []
+    property int pausedProcesses: 0
+    property var protectMedia: []
+    property var ignore: []
     property bool respectInhibitors: false
     property bool started: false
     property string error: ""
@@ -43,8 +50,15 @@ Item {
             mode = state.mode;
             iconStyle = typeof state.iconStyle === "string" ? state.iconStyle : "banner";
             activeState = state.activeState;
-            idleMinutes = state.idleMinutes || 15;
-            gamingConfigured = state.gamingConfigured === true;
+            idleMinutes = state.idleMinutes || 1;
+            gamingSeconds = typeof state.gamingSeconds === "number" ? state.gamingSeconds : 30;
+            gamingIgnore = Array.isArray(state.gamingIgnore) ? state.gamingIgnore : [];
+            protectVisible = state.protectVisible === true;
+            activity = state.activity || "active";
+            pausedApps = Array.isArray(state.pausedApps) ? state.pausedApps : [];
+            pausedProcesses = state.pausedProcesses || 0;
+            protectMedia = Array.isArray(state.protectMedia) ? state.protectMedia : [];
+            ignore = Array.isArray(state.ignore) ? state.ignore : [];
             respectInhibitors = state.respectInhibitors === true;
             if (!initialized) error = "";
             initialized = true;
@@ -94,7 +108,7 @@ Item {
         function watching(): string { return root.setMode("watching"); }
         function suspended(): string { return root.setMode("suspended"); }
         function edit(): void { root.editConfig(); }
-        function status(): string { return JSON.stringify({mode: root.mode, iconStyle: root.iconStyle, activeState: root.activeState, idleMinutes: root.idleMinutes, gamingConfigured: root.gamingConfigured, respectInhibitors: root.respectInhibitors, busy: root.busy, error: root.error}); }
+        function status(): string { return JSON.stringify({mode: root.mode, activity: root.activity, pausedApps: root.pausedApps, pausedProcesses: root.pausedProcesses, protectMedia: root.protectMedia, ignore: root.ignore, iconStyle: root.iconStyle, activeState: root.activeState, idleMinutes: root.idleMinutes, gamingSeconds: root.gamingSeconds, gamingIgnore: root.gamingIgnore, protectVisible: root.protectVisible, respectInhibitors: root.respectInhibitors, busy: root.busy, error: root.error}); }
     }
     Component.onDestruction: Quickshell.execDetached(["systemctl", "--user", "stop", "vampireslayer.service"])
 }
