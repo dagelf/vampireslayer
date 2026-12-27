@@ -406,6 +406,28 @@ class DesktopTests(IsolatedTest):
         self.assertEqual(send.call_count, 2)
         self.assertEqual(send.call_args.kwargs['view'].visible, {123})
 
+    def test_unknown_visibility_releases_protected_display(self):
+        display = f':unknown-{os.getpid()}'
+        family = fixtures.IdleTests.browser(self, display)
+        policy = app.load_policy()
+        app.app_signal('SIGSTOP', display, set(), policy)
+        fixtures.IdleTests.assert_state(self, family, True)
+        policy.protect_visible = True
+        app.app_signal('SIGSTOP', display, set(), policy)
+        fixtures.IdleTests.assert_state(self, family, False)
+
+    def test_incomplete_visibility_is_unknown(self):
+        monitor = {'activeWorkspace': {'name': '1'}, 'specialWorkspace': {'name': ''}}
+        client = {'pid': 10, 'workspace': {'name': '1'}}
+        with mock.patch.dict(os.environ, HYPRLAND_INSTANCE_SIGNATURE='test', WAYLAND_DISPLAY='test'), \
+             mock.patch.object(desktop, 'hyprctl_json') as query:
+            for monitors, clients in (([], []), ([{}], [client]), ([monitor], [{'pid': 10}]),
+                                      ([monitor], [{'workspace': {'name': []}}])):
+                query.side_effect = [monitors, clients]
+                self.assertIsNone(desktop.visible_clients())
+            query.side_effect = [[monitor], []]
+            self.assertEqual(desktop.visible_clients(), set())
+
     def test_visible_clients_follow_shown_workspaces(self):
         env = {'HYPRLAND_INSTANCE_SIGNATURE': 'example', 'WAYLAND_DISPLAY': 'wayland-1'}
         monitors = [{'activeWorkspace': {'id': 1, 'name': '1'},
@@ -444,15 +466,6 @@ class DesktopTests(IsolatedTest):
                 config.write_text(text)
                 with self.assertRaises(ValueError):
                     app.load_policy(config)
-
-    def test_hyprland_keeps_mapped_windows_on_all_workspaces(self):
-        env = {'HYPRLAND_INSTANCE_SIGNATURE': 'example', 'WAYLAND_DISPLAY': 'wayland-1'}
-        with mock.patch.dict(os.environ, env), mock.patch.object(subprocess, 'check_output') as query:
-            query.return_value = json.dumps([{'pid': 10, 'mapped': True, 'hidden': True},
-                                             {'pid': 20, 'mapped': False}, {'pid': 30}])
-            self.assertEqual(desktop.mapped_clients(), {10, 30})
-            query.return_value = '[{"mapped":true,"pid":-1}]'
-            self.assertIsNone(desktop.mapped_clients())
 
     def test_minutes_and_cli_override(self):
         with tempfile.TemporaryDirectory() as directory:

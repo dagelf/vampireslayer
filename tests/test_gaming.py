@@ -129,7 +129,7 @@ class GamingTests(IsolatedTest):
         media.terminate.assert_called_once()
         self.assert_state(playing + idle, False)
 
-    def test_window_events_decide_only_when_the_screen_changes(self):
+    def test_hidden_open_forces_one_decision_per_batch(self):
         ours, hyprland = socket.socketpair()
         self.addCleanup(hyprland.close)
         calls, screens = [], []
@@ -137,8 +137,7 @@ class GamingTests(IsolatedTest):
         def screen():
             screens.append(None)
             if len(screens) == 2:
-                # A window opened on a hidden workspace: nothing on screen
-                # changed, so no decision. Then switch workspace.
+                # Hidden opens must schedule discovery even with unchanged visible PIDs.
                 hyprland.sendall(b'workspacev2>>2,2\n')
                 return set()
             return set() if len(screens) == 1 else {7}
@@ -147,8 +146,8 @@ class GamingTests(IsolatedTest):
             calls.append((name, kwargs['view'].visible if 'view' in kwargs else None))
             if name == 'SIGSTOP' and len(calls) == 1:
                 # Focus changes are not screen changes and are not read.
-                hyprland.sendall(b'activewindow>>foot,~\nopenwindow>>1,2,slack,Slack\n')
-            elif name == 'SIGSTOP':
+                hyprland.sendall(b'activewindow>>foot,~\nopenwindow>>1,2,slack,Slack\nopenwindow>>2,2,other,Other\n')
+            elif name == 'SIGSTOP' and len(calls) == 3:
                 hyprland.close()
 
         with mock.patch.object(app, 'hyprland_events', return_value=ours), \
@@ -156,8 +155,31 @@ class GamingTests(IsolatedTest):
              mock.patch.object(app, 'app_signal', side_effect=apply):
             with self.assertRaisesRegex(RuntimeError, 'Hyprland event socket closed'):
                 app.gaming_watch(self.policy())
-        self.assertEqual(calls, [('SIGSTOP', set()), ('SIGSTOP', {7}), ('SIGCONT', None)])
+        self.assertEqual(calls, [('SIGSTOP', set()), ('SIGSTOP', set()), ('SIGSTOP', {7}), ('SIGCONT', None)])
         self.assertEqual(len(screens), 3)
+
+    def test_new_hidden_family_gets_its_own_deadline(self):
+        policy = self.policy(30)
+        view = app.View(gaming=True, delay=30)
+        windows = set()
+        with mock.patch.object(app, 'visible_clients', return_value=windows), \
+             mock.patch.object(app.time, 'monotonic') as now:
+            now.return_value = 10
+            self.assertIsNone(app.gaming_apply(policy, set(), self.display, view))
+            family = self.browser(self.display, name='slack')
+            now.return_value = 11
+            self.assertEqual(app.gaming_apply(policy, set(), self.display, view, force=True), 41)
+            now.return_value = 40
+            self.assertEqual(app.gaming_apply(policy, set(), self.display, view, force=True), 41)
+            self.assert_state(family, False)
+            now.return_value = 41
+            app.gaming_apply(policy, set(), self.display, view)
+            windows.add(family[1])
+        self.assert_state(family, True)
+        with mock.patch.object(app, 'visible_clients', return_value=windows):
+            app.gaming_apply(policy, set(), self.display, view)
+        self.assert_state(family, False)
+        self.assertFalse(view.hidden_since)
 
     def test_unknown_screen_never_pauses(self):
         with mock.patch.object(app, 'visible_clients', return_value=None), \

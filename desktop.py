@@ -169,7 +169,7 @@ def visible_clients():
         if not os.environ.get('HYPRLAND_INSTANCE_SIGNATURE'):
             return None
         monitors, rows = hyprctl_json('monitors'), hyprctl_json('clients')
-        if not isinstance(monitors, list) or not isinstance(rows, list):
+        if not monitors or not isinstance(monitors, list) or not isinstance(rows, list):
             return None
         shown = set()
         for monitor in monitors:
@@ -177,8 +177,12 @@ def visible_clients():
                 return None
             for key in ('activeWorkspace', 'specialWorkspace'):
                 workspace = monitor.get(key)
-                if isinstance(workspace, dict) and workspace.get('name'):
-                    shown.add(workspace['name'])
+                name = workspace.get('name') if isinstance(workspace, dict) else None
+                if key == 'specialWorkspace' and name == '':
+                    continue
+                if not isinstance(name, str) or not name.strip():
+                    return None
+                shown.add(name)
         owners = set()
         for row in rows:
             if not isinstance(row, dict):
@@ -187,36 +191,13 @@ def visible_clients():
                 continue
             workspace = row.get('workspace')
             name = workspace.get('name') if isinstance(workspace, dict) else None
+            if row.get('pinned') is not True and (not isinstance(name, str) or not name.strip()):
+                return None
             if row.get('pinned') is True or name in shown:
                 pid = row.get('pid')
                 if type(pid) is not int or pid <= 0:
                     return None
                 owners.add(pid)
-        return owners
-    except (ValueError, OSError, subprocess.SubprocessError):
-        return None
-
-
-def mapped_clients():
-    """Protect all workspaces. Missing or ambiguous window ownership vetoes Gaming."""
-    try:
-        if not os.environ.get('WAYLAND_DISPLAY'):
-            return x11_clients()
-        if not os.environ.get('HYPRLAND_INSTANCE_SIGNATURE'):
-            return None
-        rows = json.loads(subprocess.check_output(['hyprctl', '-j', 'clients'], timeout=2))
-        if not isinstance(rows, list):
-            return None
-        owners = set()
-        for row in rows:
-            if not isinstance(row, dict):
-                return None
-            if row.get('mapped') is False:
-                continue
-            pid = row.get('pid')
-            if type(pid) is not int or pid <= 0:
-                return None
-            owners.add(pid)
         return owners
     except (ValueError, OSError, subprocess.SubprocessError):
         return None

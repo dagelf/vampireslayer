@@ -261,7 +261,7 @@ def exemption(root, members, policy, playing, view=None, vetoes=None):
             if gaming:
                 view.hidden_since.pop((root.pid, root.started), None)
             return 'on screen'
-    elif gaming:
+    elif gaming or policy.protect_visible:
         return 'window list unknown'
     if any(p.pid == os.getpid() for p in members):
         return 'controller'
@@ -1013,7 +1013,8 @@ def gaming_watch(policy, omarchy=False, config=None):
                         view.delay = policy.gaming_seconds
                         deadline = gaming_apply(policy, playing, display, view, force=True)
                     continue
-                changed = not ready  # A deadline passed.
+                changed = deadline is not None and deadline <= time.monotonic()
+                membership_changed = False
                 for key, _ in ready:
                     if key.data == 'media':
                         data = os.read(key.fd, 65536)
@@ -1029,9 +1030,11 @@ def gaming_watch(policy, omarchy=False, config=None):
                         if not data:
                             raise RuntimeError('Hyprland event socket closed; gaming mode released')
                         buffers['windows'], lines = lines_from(buffers['windows'], data)
-                        changed |= any(line.split(b'>>', 1)[0] in WINDOW_EVENTS for line in lines)
+                        kinds = {line.split(b'>>', 1)[0] for line in lines}
+                        membership_changed |= bool(kinds & {b'openwindow', b'closewindow'})
+                        changed |= bool(kinds & WINDOW_EVENTS)
                 if changed:
-                    deadline = gaming_apply(policy, playing, display, view)
+                    deadline = gaming_apply(policy, playing, display, view, force=membership_changed)
     finally:
         app_signal('SIGCONT', display)
         if events is not None:
@@ -1125,7 +1128,7 @@ def main():
               'respected' + (f' ({", ".join(vetoes)})' if vetoes else '')))
         view = View(visible=visible_clients()) if policy.protect_visible else None
         if view is not None and view.visible is None:
-            print('Windows on screen: unknown, so none are protected')
+            print('Windows on screen: unknown, keeping apps running')
         print('Playback protection: ' + (', '.join(policy.protect_media) or 'off'))
         print('Visible window protection: ' + ('on' if policy.protect_visible else 'off'))
         print('PID\tDISPLAY\tAPP\tPROCESSES\tIDLE DECISION')
