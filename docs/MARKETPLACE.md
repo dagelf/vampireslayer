@@ -20,7 +20,7 @@ other eligible browsers and Electron apps. Input resumes them. Gaming pauses
 eligible apps after 30 seconds off screen. Background playback can pause.
 
 Click to cycle Watching, Gaming and Suspended. Hover to see paused apps and
-counts. Double-click to edit the TOML. Save to reload immediately. Set
+counts and this week's activity. Right-click for a 12-month heatmap and stats. Double-click to edit the TOML. Save to reload immediately. Set
 `protect_media = ["*"]` to keep all MPRIS playback running, or list selected
 root executable patterns. The default `[]` runs no media monitor.
 Use `ignore` for apps you always need, including voice chat.

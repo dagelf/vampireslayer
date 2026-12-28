@@ -1,5 +1,8 @@
 import QtQuick
+import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
+import "stats.js" as Stats
 
 BarWidget {
     id: root
@@ -10,26 +13,77 @@ BarWidget {
     readonly property bool available: !!service && service.initialized && mode !== "failed"
     readonly property bool paused: available && service.activity === "paused"
     readonly property bool idle: available && mode === "watching" && service.activity === "idle"
-    readonly property string details: !available || mode === "suspended" ? ""
-        : (paused ? "\nPaused " + service.pausedProcesses + " processes across " + service.pausedApps.join(", ")
-            : idle ? "\nIdle with no apps paused. See the journal for reasons." : "")
-            + (service.ignore.length ? "\nAlways running in both modes — " + service.ignore.join(", ") : "")
-            + (service.protectMedia.length ? "\nProtected during playback — " + service.protectMedia.join(", ")
-                : "\nPlayback protection off. Media monitoring off.")
-    readonly property string label: !service || !service.initialized ? "Status unavailable"
-        : mode === "failed" ? "Slayer failed" : service.busy ? "Changing mode"
-        : mode === "gaming" ? "Gaming mode" : mode === "watching" ? "Slayer watching" : "Slayer suspended"
+    function count(n, one, many) { return n + " " + (n === 1 ? one : many); }
+    readonly property string label: !service || !service.initialized ? "status unavailable"
+        : mode === "failed" ? "failed" : service.busy ? "changing mode"
+        : mode === "gaming" ? "Gaming" : mode === "watching" ? "Watching" : "Suspended"
+    // What the mode does, then which apps it leaves running.
     readonly property string operation: !service || !service.initialized ? "Waiting for the service."
         : mode === "failed" ? "Check the user journal. Click to retry Watching."
-        : mode === "gaming" ? "Pause apps off screen for " + service.gamingSeconds + " s, even while you play."
-            + "\nSwitching to a paused app resumes it."
-            + (service.gamingIgnore.length ? "\nAlways running: " + service.gamingIgnore.join(", ") : "")
-        : mode === "watching" ? "Pause apps after " + service.idleMinutes + " min without input."
+        : mode === "gaming" ? "Pauses apps off screen for " + count(service.gamingSeconds, "second", "seconds")
+            + ", even while you play.\nSwitching to a paused app resumes it."
+        : mode === "watching" ? "Pauses apps after " + count(service.idleMinutes, "minute", "minutes")
+            + " without input. Input resumes them."
             + (service.protect === "visible" ? "\nApps on screen keep running."
                 : service.protect === "focused" ? "\nThe focused app keeps running." : "")
             + (service.respectInhibitors ? "\nKeep-awake requests and Stay Awake are respected."
                 : "\nApp keep-awake requests are overridden.")
-        : "Automatic suspension is off."
+        : "Nothing is paused automatically."
+    readonly property var alwaysRunning: !available || mode === "suspended" ? []
+        : mode === "gaming" ? service.ignore.concat(service.gamingIgnore.filter(a => service.ignore.indexOf(a) < 0))
+        : service.ignore
+    readonly property string exceptions: !available || mode === "suspended" ? ""
+        : (alwaysRunning.length ? "\nAlways running: " + alwaysRunning.join(", ") : "")
+            + (service.protectMedia.indexOf("*") >= 0 ? "\nApps playing media keep running."
+                : service.protectMedia.length ? "\nKept running while playing media: " + service.protectMedia.join(", ") : "")
+    readonly property string pausedNow: !available || mode === "suspended" ? ""
+        : paused ? "\nPaused now: " + service.pausedApps.join(", ") + " (" + count(service.pausedProcesses, "process", "processes") + ")"
+        : idle ? "\nIdle, nothing paused. The journal lists why." : ""
+    // Read when the tooltip or the heatmap opens, never on a timer.
+    property double statsNow: 0
+    property bool popupOpen: false
+    function close() { popupOpen = false }
+    function openStats() {
+        if (!service) return;
+        statsNow = Date.now();
+        service.refreshStats();
+    }
+    // Today and yesterday, each: active and away time, apps paused, longest paused.
+    function dayStats(title, s) {
+        if (!s.watched) return "";
+        let text = "\n" + title + ": active " + Stats.duration(s.active)
+            + (s.away ? ", away " + Stats.duration(s.away) : "")
+            + (s.pauses ? ", apps paused " + count(s.pauses, "time", "times") : "")
+            + (s.gaming ? ", Gaming " + Stats.duration(s.gaming) : "");
+        if (s.apps.length)
+            text += "\n    Paused longest: " + s.apps.slice(0, 3).map(a => a.name + " " + Stats.duration(a.seconds)).join(", ");
+        return text;
+    }
+    readonly property string todayStats: {
+        if (!service || statsNow === 0) return "";
+        const days = service.statsDays(statsNow);
+        const now = new Date(statsNow);
+        const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+        return dayStats("Today", Stats.summary(days[Stats.dayKey(now)]))
+            + dayStats("Yesterday", Stats.summary(days[Stats.dayKey(yesterday)]));
+    }
+    readonly property string tooltip: ("Vampire Slayer: " + label + "\n" + operation + exceptions + pausedNow
+        + todayStats
+        + "\nClick: Watching → Gaming → Suspended"
+        + "\nDouble-click: edit settings" + (clickViews.length ? "\nRight-click: activity heatmap" : "")
+        + (service && service.error ? "\n" + service.error : "")).replace(/</g, "‹").replace(/>/g, "›")
+    readonly property var hoverViews: service ? service.hoverView : []
+    readonly property var clickViews: service ? service.clickView : []
+    property bool hoverOpen: false
+    // Popup content width that leaves the card's padding, border and a margin.
+    function fitWidth(card) {
+        return card.availableCardWidth > 0
+            ? card.availableCardWidth - 2 * card.padding - 2 * Math.max(1, Style.space(2)) - 2 * Style.space(12)
+            : Style.space(640);
+    }
+    function cardWidth(card, content) {
+        return card.fittedContentWidth(content + 2 * card.padding + 2 * Math.max(1, Style.space(2)) + 2 * Style.space(6));
+    }
     implicitWidth: button.implicitWidth
     implicitHeight: barSize
 
@@ -41,15 +95,29 @@ BarWidget {
         fixedWidth: root.barSize
         fixedHeight: root.barSize
         dimmed: root.mode === "suspended"
-        tooltipText: ("Vampire Slayer — " + root.label + root.details + "\n" + root.operation
-            + "\nClick: Watching → Gaming → Suspended"
-            + "\nDouble-click or right-click: edit TOML"
-            + (root.service && root.service.error ? "\n" + root.service.error : "")).replace(/</g, "‹").replace(/>/g, "›")
+        // With hover views set, the hover card below replaces the plain tooltip.
+        tooltipText: root.hoverViews.length ? "" : root.tooltip
+        onTooltipHoveredChanged: {
+            if (tooltipHovered) {
+                root.openStats();
+                if (root.hoverViews.length && !root.popupOpen) hoverDelay.restart();
+            } else {
+                hoverDelay.stop();
+                hoverClose.restart();
+            }
+        }
         // WidgetButton registers with Omarchy's bar drag/click routing.
         // Delay a single click so a double-click never changes modes first.
         onPressed: function(buttonCode) {
             if (!root.service) return;
-            if (buttonCode === Qt.RightButton) { click.stop(); root.service.editConfig(); }
+            if (buttonCode === Qt.RightButton) {
+                click.stop();
+                hoverDelay.stop();
+                root.hoverOpen = false;
+                if (!root.clickViews.length) return;
+                if (!root.popupOpen) root.openStats();
+                root.popupOpen = !root.popupOpen;
+            }
             else if (buttonCode === Qt.LeftButton) {
                 if (click.running) { click.stop(); root.service.editConfig(); }
                 else click.start();
@@ -103,5 +171,71 @@ BarWidget {
         id: click
         interval: Qt.styleHints.mouseDoubleClickInterval
         onTriggered: if (root.service) root.service.cycle()
+    }
+    Connections {
+        target: root.service
+        function onHeatmapRequested() {
+            root.hoverOpen = false;
+            if (!root.popupOpen) root.openStats();
+            root.popupOpen = !root.popupOpen;
+        }
+    }
+    Timer { id: hoverDelay; interval: 400; onTriggered: root.hoverOpen = true }
+    Timer {
+        id: hoverClose
+        interval: 250
+        onTriggered: if (!button.tooltipHovered && !hoverCard.containsMouse) root.hoverOpen = false
+    }
+    PopupCard {
+        id: hoverCard
+        anchorItem: root
+        bar: root.bar
+        owner: root
+        triggerMode: "hover"
+        open: root.hoverOpen && !root.popupOpen
+        contentWidth: root.cardWidth(hoverCard, hoverColumn.width)
+        contentHeight: hoverCard.fittedContentHeight(hoverColumn.implicitHeight)
+        onContainsMouseChanged: if (!containsMouse) hoverClose.restart()
+        Column {
+            id: hoverColumn
+            x: Style.space(6)
+            width: Math.max(hoverText.implicitWidth, hoverMap.width)
+            spacing: Style.space(10)
+            Text {
+                id: hoverText
+                textFormat: Text.PlainText
+                text: root.tooltip
+                color: Commons.Color.popups.text
+                font.family: Style.font.family
+                font.pixelSize: Style.font.bodySmall
+            }
+            Heatmap {
+                id: hoverMap
+                visible: root.hoverOpen
+                views: root.hoverViews
+                maxWidth: root.fitWidth(hoverCard)
+                now: root.statsNow
+                days: root.service ? root.service.statsDays(root.statsNow) : ({})
+                service: root.service ? root.service.serviceInfo : null
+            }
+        }
+    }
+    PopupCard {
+        id: popup
+        anchorItem: root
+        bar: root.bar
+        owner: root
+        open: root.popupOpen
+        contentWidth: root.cardWidth(popup, heatmap.width)
+        contentHeight: popup.fittedContentHeight(heatmap.implicitHeight)
+        Heatmap {
+            id: heatmap
+            x: Style.space(6)
+            views: root.clickViews
+            maxWidth: root.fitWidth(popup)
+            now: root.statsNow
+            days: root.service ? root.service.statsDays(root.statsNow) : ({})
+            service: root.service ? root.service.serviceInfo : null
+        }
     }
 }

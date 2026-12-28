@@ -5,6 +5,13 @@
 # the optional colorIcons setting is controlled through Omarchy's bar settings.
 icon_style = "banner"
 
+# Activity views. Hover shows the tooltip with these below it; right-click opens
+# them in a card. "year": 12 months by day. "week": this week by hour (hover a
+# day in the year grid to see its week). "stats": totals for the shown week.
+# Use [] on hover for the plain text tooltip.
+hover_view = ["week"]
+click_view = ["year", "week", "stats"]
+
 # Watching: pause apps after this many minutes without keyboard or mouse input.
 # CLI --minutes overrides it.
 idle_minutes = 1

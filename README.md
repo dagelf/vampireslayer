@@ -15,6 +15,10 @@ suspends idle Chrome, Chromium, Firefox, Opera, Brave, and Electron app families
 then resumes them when you return to the keyboard or mouse. Your tabs and windows
 stay open; unnecessary background CPU work stops while the apps are suspended.
 
+**New in 1.7.0** — Hover the vampire for this week's activity by hour;
+right-click for a 12-month heatmap and weekly stats. `hover_view` and
+`click_view` choose which views appear where.
+
 **New in 1.6.1** — [Worker exceptions](#worker-exceptions) remain off by
 default. The bundled list now covers builds, media conversion and transfers.
 Broader patterns are commented out.
@@ -100,7 +104,36 @@ The normal mode icon means no recorded pauses. **Ⅱ** indicates paused apps.
 Hover for the names, process count and active exceptions. The journal shows
 why apps were kept running. These counts come from the latest pause decision.
 
-**Double-click or right-click the vampire to edit your TOML.** A double-click opens
+**Hover the vampire for this week's activity; right-click for the year.**
+There are three views:
+
+| View | Shows |
+|---|---|
+| `year` | The last 12 months, one cell per day. Hover a day to show its week; move off to return to the current week. |
+| `week` | The shown week, one cell per hour. |
+| `stats` | The shown week's totals: time running, active and away, away periods (count, longest, typical), how often apps were paused, Gaming time, the apps paused longest, and the service's start, CPU time and memory. |
+
+Brighter cells mean more time active (you were using the computer while
+Vampire Slayer ran), dark cells mean away, and empty cells mean it was not
+running. The tint shows the mode, the theme colour for Watching and its yellow
+for Gaming, and grows stronger the more apps were paused. Hover a cell for its
+numbers in place of the legend. The tooltip text adds today's and yesterday's
+totals and the apps paused longest.
+
+`hover_view` (default `["week"]`) picks what appears under the tooltip text on
+hover; `[]` keeps the plain tooltip. `click_view` (default
+`["year", "week", "stats"]`) picks what the right-click card shows.
+`omarchy-shell dagelf.vampireslayer heatmap` opens the right-click card from a
+hotkey.
+
+The running service saves its totals to
+`~/.local/state/vampireslayer/stats.json` whenever an app is paused or resumed
+and when it stops: active, away and Gaming seconds and pause counts per hour
+and the length of each away period, for 53 weeks, plus paused time per app for
+the last 7 days. The file stays under about 100 KB. The bar reads it only when the tooltip or heatmap opens.
+Time asleep is not counted. Delete the file to reset the history.
+
+**Double-click the vampire to edit your TOML.** A double-click opens
 the editor without switching modes. Single-click waits for the desktop's
 double-click interval; a hotkey mode change is immediate. Omarchy's selected editor
 opens, defaulting to Neovim in a terminal. The first edit creates a personal copy;

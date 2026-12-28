@@ -26,6 +26,7 @@ def effective_path(path, fallback):
 
 
 PROTECT = ('none', 'focused', 'visible')
+VIEWS = ('year', 'week', 'stats')
 
 
 @dataclass
@@ -37,6 +38,9 @@ class Policy:
     detect_electron: bool = True
     worker_exceptions: bool = False
     icon_style: str = 'banner'
+    # What the bar shows on hover and on right-click: "year", "week", "stats".
+    hover_view: list = field(default_factory=lambda: ['week'])
+    click_view: list = field(default_factory=lambda: ['year', 'week', 'stats'])
     idle_minutes: int = 1
     # Watching keeps these apps running: none, focused or visible.
     protect: str = 'focused'
@@ -89,6 +93,11 @@ def load_policy(path=CONFIG):
             raise ValueError(f'{key} must be true or false')
     if data.get('protect', Policy.protect) not in PROTECT:
         raise ValueError('protect must be "none", "focused" or "visible"')
+    for key in ('hover_view', 'click_view'):
+        value = data.get(key, getattr(Policy, key, None))
+        if key in data and (not isinstance(value, list) or len(set(value)) != len(value)
+                            or any(item not in VIEWS for item in value)):
+            raise ValueError(f'{key} must list "year", "week" or "stats", each at most once')
     if 'icon_style' in data and not isinstance(data['icon_style'], str):
         raise ValueError('icon_style must be a string')
     for key, low, high in (('idle_minutes', 1, 71582), ('gaming_seconds', 0, 86400),
