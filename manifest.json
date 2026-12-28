@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "dagelf.vampireslayer",
   "name": "Vampire Slayer",
-  "version": "1.6.1",
+  "version": "1.7.0",
   "author": "dagelf",
   "license": "MIT",
   "description": "Chrome or Firefox eating CPU while you're out for lunch, even when they have nothing to do? Vampire Slayer to the rescue. Watching keeps the focused app running and pauses other eligible apps after one idle minute. Gaming pauses off-screen apps after 30 seconds. Double-click to edit exceptions. Save to reload immediately.",
@@ -45,7 +45,7 @@
   ],
   "barWidget": {
     "displayName": "Vampire Slayer",
-    "description": "Watching, Gaming or Suspended. Hover for paused apps and counts. Double-click to edit policy.",
+    "description": "Watching, Gaming or Suspended. Hover for paused apps and this week's activity. Right-click for a 12-month heatmap and stats. Double-click to edit policy.",
     "category": "System",
     "allowMultiple": false,
     "defaultSection": "right",

@@ -1,5 +1,22 @@
 # Validation
 
+## 1.7.0 — activity heatmap (2026-12-28)
+
+- The Python suite ran 127 tests with 4 skips and no failures using
+  `/usr/bin/python3`. New tests cover splitting intervals at local hours,
+  away, Gaming and pause counts, away periods, recording only in the watcher,
+  dropping malformed or year-old data, and validating `hover_view` and
+  `click_view`.
+- On Omarchy 4.6.1, the live bar opened the heatmap through
+  `omarchy-shell dagelf.vampireslayer heatmap`, with history rebuilt from the
+  service's journal: the hovered week showed active hours bright and away
+  hours dark, and the summary line matched the journal's pauses. The restarted
+  watcher wrote its start marker to `stats.json`. The card fit the screen
+  with a margin and showed the weekly stats table, including the service's
+  start, CPU time and memory.
+- Not verified live: the hover card. `hyprctl dispatch movecursor` does not
+  produce hover events on the bar, so it was not exercised.
+
 ## 1.6.1 — narrower worker exceptions
 
 - The Python suite ran 128 tests with four skips and no failures. Private

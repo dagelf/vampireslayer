@@ -11,6 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import vs_stats
 from vs_engine import KEEP_ALL, Decision, View, app_signal, inhibitor_vetoes
 from vs_media import media_snapshot, media_watch
 from vs_policy import CONFIG, PolicyWatch, effective_path, load_policy, user_config
@@ -73,13 +74,17 @@ def main():
                 parser.error(str(error))
             if args.action == 'gaming-run':
                 app_signal('SIGCONT')
-            while policy is not None:
-                # Returning a new policy tears down the old helpers in finally,
-                # releasing their stops before we re-arm with the new options.
-                if args.action == 'gaming-run':
-                    policy = gaming_watch(policy, config)
-                else:
-                    policy = watch(policy.idle_minutes * 60, policy, config)
+            vs_stats.begin(gaming=args.action == 'gaming-run')
+            try:
+                while policy is not None:
+                    # Returning a new policy tears down the old helpers in finally,
+                    # releasing their stops before we re-arm with the new options.
+                    if args.action == 'gaming-run':
+                        policy = gaming_watch(policy, config)
+                    else:
+                        policy = watch(policy.idle_minutes * 60, policy, config)
+            finally:
+                vs_stats.finish()
         return 0
 
     try:

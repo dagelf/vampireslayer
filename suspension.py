@@ -13,6 +13,7 @@ from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
 
+import vs_stats
 from app_freezer import CGROUP, SCOPE
 from vs_policy import Policy
 
@@ -136,6 +137,7 @@ class Journal:
         for record in self.records.values():
             counts[record.get('app') or '?'] += record.get('processes', 1)
         total = sum(counts.values())
+        vs_stats.record(self.activity == 'idle', counts)
         if self.activity != 'active':
             if counts:
                 print('Paused: ' + ', '.join(f'{app} ({counts[app]} processes)'

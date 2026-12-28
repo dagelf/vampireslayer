@@ -31,7 +31,8 @@ def settings(policy=None):
             'idleMinutes': policy.idle_minutes, 'gamingSeconds': policy.gaming_seconds,
             'ignore': policy.ignore, 'protectMedia': policy.protect_media,
             'gamingIgnore': policy.gaming_ignore, 'protect': policy.protect,
-            'protectVisible': policy.protect == 'visible', 'respectInhibitors': policy.respect_inhibitors}
+            'protectVisible': policy.protect == 'visible', 'respectInhibitors': policy.respect_inhibitors,
+            'hoverView': policy.hover_view, 'clickView': policy.click_view}
 
 
 def mode_file():
